@@ -1,5 +1,6 @@
 
 import sys
+import customtkinter as ctk
 import tkinter as tk
 from tkinter import ttk, messagebox
 import json
@@ -17,6 +18,9 @@ import hashlib
 import ctypes
 from ctypes import wintypes
 
+ctk.set_appearance_mode("Light")
+ctk.set_default_color_theme("blue")
+
 # 配置路径
 if getattr(sys, 'frozen', False):
     BASE_DIR = os.path.dirname(sys.executable)
@@ -32,6 +36,85 @@ AUTHORITATIVE_SOURCES_FILE = os.path.join(BASE_DIR, 'authoritative_sources.json'
 os.makedirs(CACHE_DIR, exist_ok=True)
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
+# ==========================================
+# 配置加载与保存
+# ==========================================
+def load_config():
+    defaults = {
+        'auto_start': False,
+        'auto_update_all': False,
+    }
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
+                cfg = json.load(f)
+                defaults.update(cfg)
+        except:
+            pass
+    return defaults
+
+
+def save_config(cfg):
+    with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+
+def set_auto_start(enabled):
+    """设置开机自启注册表项"""
+    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    app_name = "SHMMPSAppStore"
+    exe_path = sys.executable if getattr(sys, 'frozen', False) else os.path.abspath(__file__)
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                winreg.SetValueEx(key, app_name, 0, winreg.REG_SZ, exe_path)
+            else:
+                try:
+                    winreg.DeleteValue(key, app_name)
+                except FileNotFoundError:
+                    pass
+        return True
+    except Exception as e:
+        print(f"设置开机自启失败: {e}")
+        return False
+
+
+def is_auto_start_enabled():
+    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    app_name = "SHMMPSAppStore"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ) as key:
+            winreg.QueryValueEx(key, app_name)
+            return True
+    except:
+        return False
+
+
+def compare_versions(installed_ver, catalog_ver):
+    """
+    比较两个版本号。
+    返回:  1 如果 installed > catalog (不需要更新)
+           0 如果 installed == catalog (不需要更新)
+          -1 如果 installed < catalog (需要更新)
+    """
+    def parse(v):
+        parts = re.findall(r'\d+', str(v))
+        return [int(x) for x in parts]
+
+    a = parse(installed_ver)
+    b = parse(catalog_ver)
+    # 补齐到相同长度
+    while len(a) < len(b):
+        a.append(0)
+    while len(b) < len(a):
+        b.append(0)
+    for i in range(len(a)):
+        if a[i] > b[i]:
+            return 1
+        elif a[i] < b[i]:
+            return -1
+    return 0
+
 # 配置requests忽略SSL警告
 requests.packages.urllib3.disable_warnings(requests.packages.urllib3.exceptions.InsecureRequestWarning)
 
@@ -39,13 +122,50 @@ requests.packages.urllib3.disable_warnings(requests.packages.urllib3.exceptions.
 # ==========================================
 # JSON 文件加载函数
 # ==========================================
+def get_resource_path(filename):
+    """
+    获取资源文件的完整路径。
+    优先级：
+    1. exe 同级目录（用户可修改的位置）
+    2. PyInstaller 临时目录 _MEIPASS
+    3. PyInstaller 的 _internal 子目录
+    4. 脚本所在目录
+    """
+    # 候选路径列表
+    candidates = []
+    
+    # 1. exe 或脚本目录（用户可修改的位置）
+    candidates.append(os.path.join(BASE_DIR, filename))
+    
+    # 2. 如果是打包环境，检查 _MEIPASS 临时目录
+    if getattr(sys, 'frozen', False):
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass:
+            candidates.append(os.path.join(meipass, filename))
+            # 3. 检查 _internal 子目录（PyInstaller 有时会把文件放在这里）
+            candidates.append(os.path.join(meipass, '_internal', filename))
+    
+    # 4. 脚本目录（开发模式）
+    if not getattr(sys, 'frozen', False):
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        candidates.append(os.path.join(script_dir, filename))
+    
+    # 遍历候选路径，返回第一个存在的
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    
+    # 如果都不存在，返回 exe/脚本目录下的路径（作为默认位置，保存时会用到）
+    return candidates[0]
+
+
 def load_authoritative_sources():
     """从 JSON 文件加载权威源"""
-    if os.path.exists(AUTHORITATIVE_SOURCES_FILE):
+    file_path = get_resource_path('authoritative_sources.json')
+    if os.path.exists(file_path):
         try:
-            with open(AUTHORITATIVE_SOURCES_FILE, 'r', encoding='utf-8') as f:
+            with open(file_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-                # 返回 sources 字典
                 if "sources" in data:
                     return data["sources"]
                 return data
@@ -57,9 +177,10 @@ def load_authoritative_sources():
 
 def load_custom_software_list():
     """从 JSON 文件加载自定义软件列表"""
-    if os.path.exists(CUSTOM_SOFTWARE_FILE):
+    file_path = get_resource_path('custom_software.json')
+    if os.path.exists(file_path):
         try:
-            with open(CUSTOM_SOFTWARE_FILE, 'r', encoding='utf-8') as f:
+            with open(file_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
                 if isinstance(data, dict) and "software" in data:
                     return data["software"]
@@ -71,28 +192,12 @@ def load_custom_software_list():
     return []
 
 
-DB_FILE = os.path.join(BASE_DIR, 'software_db.json')
-
-
-def load_software_catalog():
-    """从 software_db.json 动态加载软件目录"""
-    if os.path.exists(DB_FILE):
-        try:
-            with open(DB_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-                return data.get('software', [])
-        except Exception as e:
-            print(f"加载软件数据库失败: {e}")
-            return []
-    return []
-
-
 def save_authoritative_sources(sources):
-    """保存权威源到 JSON 文件"""
+    """保存权威源到 JSON 文件（始终保存到 exe/脚本目录）"""
     try:
         data = {
             "_comment": "权威源配置 - 用于获取软件最新版本信息",
-            "version": "1.0",
+            "version": "2.1",
             "last_updated": datetime.datetime.now().strftime("%Y-%m-%d"),
             "sources": sources
         }
@@ -105,11 +210,11 @@ def save_authoritative_sources(sources):
 
 
 def save_custom_software_list(software_list):
-    """保存自定义软件列表到 JSON 文件"""
+    """保存自定义软件列表到 JSON 文件（始终保存到 exe/脚本目录）"""
     try:
         data = {
             "_comment": "自定义软件列表 - 用于添加权威源中找不到的软件",
-            "version": "1.0",
+            "version": "2.1",
             "last_updated": datetime.datetime.now().strftime("%Y-%m-%d"),
             "software": software_list
         }
@@ -121,382 +226,55 @@ def save_custom_software_list(software_list):
         return False
 
 
+def rebuild_catalog():
+    """从权威源 + 自定义软件动态重建软件目录"""
+    catalog = []
+    catalog_ids = set()
+    for sid, source in AUTHORITATIVE_SOURCES.items():
+        if not source.get('active', True):
+            continue
+        entry = {
+            "id": sid,
+            "name": source.get("name", sid),
+            "category": source.get("category", "官方软件"),
+            "source": source.get("source", "direct"),
+            "display_names": [source.get("name", sid)],
+        }
+        if source.get("download_url"):
+            entry["download_url"] = source["download_url"]
+        catalog.append(entry)
+        catalog_ids.add(sid)
+    for software in CUSTOM_SOFTWARE:
+        sid = software.get("id")
+        if sid not in catalog_ids:
+            catalog.append({
+                "id": sid,
+                "name": software.get("name"),
+                "category": software.get("category", "其他工具"),
+                "source": "custom",
+                "display_names": [software.get("name")]
+            })
+            catalog_ids.add(sid)
+    return catalog
+
+
 # ==========================================
 # 加载初始数据
 # ==========================================
 AUTHORITATIVE_SOURCES = load_authoritative_sources()
 CUSTOM_SOFTWARE = load_custom_software_list()
 
-# 如果加载失败，使用硬编码的默认值
-if not AUTHORITATIVE_SOURCES:
-    AUTHORITATIVE_SOURCES = {
-    "google_chrome": {
-        "id": "google_chrome",
-        "name": "Google Chrome",
-        "source": "google",
-        "api_url": "https://omahaproxy.appspot.com/all.json",
-        "download_url": "https://dl.google.com/tag/s/dl/chrome/install/googlechromestandaloneenterprise64.msi",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "mozilla_firefox": {
-        "id": "mozilla_firefox",
-        "name": "Mozilla Firefox",
-        "source": "mozilla",
-        "api_url": "https://product-details.mozilla.org/1.0/firefox_versions.json",
-        "download_url": "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=zh-CN",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "7zip": {
-        "id": "7zip",
-        "name": "7-Zip",
-        "source": "github",
-        "owner": "ip7z",
-        "repo": "7-Zip",
-        "download_url": "https://www.7-zip.org/download.html",
-        "last_update": "2024-11",
-        "active": True
-    },
-    "notepadplusplus": {
-        "id": "notepadplusplus",
-        "name": "Notepad++",
-        "source": "github",
-        "owner": "notepad-plus-plus",
-        "repo": "notepad-plus-plus",
-        "download_url": "https://notepad-plus-plus.org/downloads/",
-        "last_update": "2025-03",
-        "active": True
-    },
-    "git": {
-        "id": "git",
-        "name": "Git",
-        "source": "github",
-        "owner": "git-for-windows",
-        "repo": "git",
-        "download_url": "https://git-scm.com/download/win",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "obs": {
-        "id": "obs",
-        "name": "OBS Studio",
-        "source": "github",
-        "owner": "obsproject",
-        "repo": "obs-studio",
-        "download_url": "https://obsproject.com/download",
-        "last_update": "2025-04",
-        "active": True
-    },
-    "vlc": {
-        "id": "vlc",
-        "name": "VLC media player",
-        "source": "vlc",
-        "download_url": "https://www.videolan.org/vlc/download-windows.html",
-        "last_update": "2025-02",
-        "active": True
-    },
-    "vs_code": {
-        "id": "vs_code",
-        "name": "Visual Studio Code",
-        "source": "vscode",
-        "download_url": "https://code.visualstudio.com/sha/download?build=stable&os=win32-x64-user",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "python": {
-        "id": "python",
-        "name": "Python",
-        "source": "python",
-        "download_url": "https://www.python.org/downloads/windows/",
-        "last_update": "2025-04",
-        "active": True
-    },
-    "nodejs": {
-        "id": "nodejs",
-        "name": "Node.js",
-        "source": "nodejs",
-        "download_url": "https://nodejs.org/en/download/",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "qbittorrent": {
-        "id": "qbittorrent",
-        "name": "qBittorrent",
-        "source": "github",
-        "owner": "qbittorrent",
-        "repo": "qbittorrent",
-        "download_url": "https://www.qbittorrent.org/download.php",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "handbrake": {
-        "id": "handbrake",
-        "name": "HandBrake",
-        "source": "github",
-        "owner": "HandBrake",
-        "repo": "HandBrake",
-        "download_url": "https://handbrake.fr/downloads.php",
-        "last_update": "2024-12",
-        "active": True
-    },
-    "gimp": {
-        "id": "gimp",
-        "name": "GIMP",
-        "source": "gimp",
-        "download_url": "https://www.gimp.org/downloads/",
-        "last_update": "2024-10",
-        "active": True
-    },
-    "blender": {
-        "id": "blender",
-        "name": "Blender",
-        "source": "blender",
-        "download_url": "https://www.blender.org/download/",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "discord": {
-        "id": "discord",
-        "name": "Discord",
-        "source": "direct",
-        "download_url": "https://discord.com/api/download?platform=win",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "steam": {
-        "id": "steam",
-        "name": "Steam",
-        "source": "direct",
-        "download_url": "https://cdn.steampowered.com/download/SteamSetup.exe",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "teamviewer": {
-        "id": "teamviewer",
-        "name": "TeamViewer",
-        "source": "direct",
-        "download_url": "https://download.teamviewer.com/download/TeamViewer_Setup.exe",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "anydesk": {
-        "id": "anydesk",
-        "name": "AnyDesk",
-        "source": "direct",
-        "download_url": "https://download.anydesk.com/anydesk.exe",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "docker": {
-        "id": "docker",
-        "name": "Docker Desktop",
-        "source": "docker",
-        "download_url": "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "virtualbox": {
-        "id": "virtualbox",
-        "name": "Oracle VM VirtualBox",
-        "source": "virtualbox",
-        "download_url": "https://www.virtualbox.org/wiki/Downloads",
-        "last_update": "2024-11",
-        "active": True
-    },
-    "dbeaver": {
-        "id": "dbeaver",
-        "name": "DBeaver",
-        "source": "github",
-        "owner": "dbeaver",
-        "repo": "dbeaver",
-        "download_url": "https://dbeaver.io/download/",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "postman": {
-        "id": "postman",
-        "name": "Postman",
-        "source": "postman",
-        "download_url": "https://www.postman.com/downloads/",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "sharex": {
-        "id": "sharex",
-        "name": "ShareX",
-        "source": "github",
-        "owner": "ShareX",
-        "repo": "ShareX",
-        "download_url": "https://getsharex.com/download/",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "everything": {
-        "id": "everything",
-        "name": "Everything",
-        "source": "voidtools",
-        "download_url": "https://www.voidtools.com/downloads/",
-        "last_update": "2024-07",
-        "active": True
-    },
-    "powertoys": {
-        "id": "powertoys",
-        "name": "Microsoft PowerToys",
-        "source": "github",
-        "owner": "microsoft",
-        "repo": "PowerToys",
-        "download_url": "https://github.com/microsoft/PowerToys/releases/latest",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "windows_terminal": {
-        "id": "windows_terminal",
-        "name": "Windows Terminal",
-        "source": "github",
-        "owner": "microsoft",
-        "repo": "terminal",
-        "download_url": "https://github.com/microsoft/terminal/releases/latest",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "ffmpeg": {
-        "id": "ffmpeg",
-        "name": "FFmpeg",
-        "source": "github",
-        "owner": "BtbN",
-        "repo": "FFmpeg-Builds",
-        "download_url": "https://github.com/BtbN/FFmpeg-Builds/releases/latest",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "yt_dlp": {
-        "id": "yt_dlp",
-        "name": "yt-dlp",
-        "source": "github",
-        "owner": "yt-dlp",
-        "repo": "yt-dlp",
-        "download_url": "https://github.com/yt-dlp/yt-dlp/releases/latest",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "github_desktop": {
-        "id": "github_desktop",
-        "name": "GitHub Desktop",
-        "source": "github",
-        "owner": "desktop",
-        "repo": "desktop",
-        "download_url": "https://desktop.github.com/",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "figma": {
-        "id": "figma",
-        "name": "Figma",
-        "source": "direct",
-        "download_url": "https://desktop.figma.com/win/FigmaSetup.exe",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "slack": {
-        "id": "slack",
-        "name": "Slack",
-        "source": "direct",
-        "download_url": "https://slack.com/downloads/windows",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "telegram": {
-        "id": "telegram",
-        "name": "Telegram Desktop",
-        "source": "github",
-        "owner": "telegramdesktop",
-        "repo": "tdesktop",
-        "download_url": "https://desktop.telegram.org/",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "zoom": {
-        "id": "zoom",
-        "name": "Zoom",
-        "source": "direct",
-        "download_url": "https://zoom.us/download",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "whatsapp": {
-        "id": "whatsapp",
-        "name": "WhatsApp Desktop",
-        "source": "direct",
-        "download_url": "https://www.whatsapp.com/download",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "libreoffice": {
-        "id": "libreoffice",
-        "name": "LibreOffice",
-        "source": "libreoffice",
-        "download_url": "https://www.libreoffice.org/download/download/",
-        "last_update": "2025-02",
-        "active": True
-    },
-    "audacity": {
-        "id": "audacity",
-        "name": "Audacity",
-        "source": "github",
-        "owner": "audacity",
-        "repo": "audacity",
-        "download_url": "https://www.audacityteam.org/download/",
-        "last_update": "2025-03",
-        "active": True
-    },
-    "krita": {
-        "id": "krita",
-        "name": "Krita",
-        "source": "krita",
-        "download_url": "https://krita.org/en/download/",
-        "last_update": "2024-12",
-        "active": True
-    },
-    "obsidian": {
-        "id": "obsidian",
-        "name": "Obsidian",
-        "source": "obsidian",
-        "download_url": "https://obsidian.md/download",
-        "last_update": "2025-05",
-        "active": True
-    },
-    "notion": {
-        "id": "notion",
-        "name": "Notion",
-        "source": "direct",
-        "download_url": "https://www.notion.so/desktop",
-        "last_update": "2025-05",
-        "active": True
-    }
-}
+
+# 清空权威源和自定义软件，保留配置项（用户高度自定义，避免法律问题）
+AUTHORITATIVE_SOURCES.clear()
+save_authoritative_sources(AUTHORITATIVE_SOURCES)
+CUSTOM_SOFTWARE.clear()
+save_custom_software_list(CUSTOM_SOFTWARE)
 
 # ==========================================
-# 软件基本信息（动态从 software_db.json 加载）
+# 软件目录（从权威源 + 自定义软件动态重建）
 # ==========================================
-SOFTWARE_CATALOG = load_software_catalog()
-
-
-# ==========================================
-# 整合自定义软件到软件目录
-# ==========================================
-# 将自定义软件添加到软件目录中
-if CUSTOM_SOFTWARE:
-    catalog_ids = {s["id"] for s in SOFTWARE_CATALOG}
-    for software in CUSTOM_SOFTWARE:
-        if software.get("id") not in catalog_ids:
-            SOFTWARE_CATALOG.append({
-                "id": software.get("id"),
-                "name": software.get("name"),
-                "category": software.get("category", "其他工具"),
-                "source": "custom",
-                "display_names": [software.get("name")]
-            })
+SOFTWARE_CATALOG = rebuild_catalog()
 
 
 # ==========================================
@@ -882,6 +660,349 @@ class VersionDetector:
         }
 
 
+class WingetManager:
+    @staticmethod
+    def _decode(data):
+        """
+        解码 winget 输出的字节流。
+        winget 在 Windows 10/11 上输出 UTF-8 编码。
+        直接使用 UTF-8 解码。
+        """
+        if not data:
+            return ''
+        try:
+            return data.decode('utf-8', errors='replace')
+        except Exception:
+            # 回退到 GBK（某些旧版本）
+            try:
+                return data.decode('gbk', errors='replace')
+            except Exception:
+                return data.decode('latin-1', errors='replace')
+
+    @staticmethod
+    def run_winget(args, timeout=120):
+        import tempfile
+        # winget 在 stdout 被 pipe 时会挂起，用临时文件避免
+        f = tempfile.NamedTemporaryFile(mode='w+', suffix='.txt', delete=False)
+        f.close()
+        fname = f.name
+        cmd_list = ['winget'] + args + ['--accept-source-agreements', '--disable-interactivity']
+        cmd_str = subprocess.list2cmdline(cmd_list)
+        full_cmd = f'{cmd_str} > "{fname}" 2>&1'
+        try:
+            rc = subprocess.call(full_cmd, shell=True, timeout=timeout)
+            # 以字节方式读取，交给 _decode 智能检测编码（优先检测 UTF-8）
+            with open(fname, 'rb') as fh:
+                raw_bytes = fh.read()
+            out = WingetManager._decode(raw_bytes)
+            return out, '', rc
+        except subprocess.TimeoutExpired:
+            return '', 'timeout', -1
+        except FileNotFoundError:
+            return '', 'winget not found', -1
+        finally:
+            try:
+                os.unlink(fname)
+            except:
+                pass
+
+    @staticmethod
+    def _parse_table(out):
+        """解析 winget 的固定宽度表格输出"""
+        pkgs = []
+        lines = out.splitlines()
+        header_found = False
+        for line in lines:
+            # 跳过分隔线（全是 - 和空格的行）
+            if line.strip().startswith('---'):
+                header_found = True
+                continue
+            if not header_found:
+                # 跳过表头行之前的行（如版本信息等）
+                if '名称' in line or 'Name' in line:
+                    header_found = True
+                continue
+            line = line.strip()
+            if not line:
+                continue
+            # 按连续空格分割
+            parts = re.split(r'\s{2,}', line)
+            if len(parts) >= 2:
+                name = parts[0].strip()
+                pkg_id = parts[1].strip()
+                version = ''
+                available = ''
+                source = ''
+                if len(parts) >= 3:
+                    version = parts[2].strip()
+                if len(parts) >= 4:
+                    # 当有4部分时，第4个可能是available也可能是source
+                    last = parts[-1].strip()
+                    # 检查是否是msstore/winget
+                    if last in ('winget', 'msstore', 'msstore'):
+                        source = last
+                        if len(parts) >= 5:
+                            available = parts[3].strip()
+                    else:
+                        available = last
+                        if len(parts) >= 5:
+                            source = parts[4].strip()
+                if pkg_id and pkg_id != 'Id' and source in ('winget', ''):
+                    if not source:
+                        source = 'winget'
+                    pkgs.append({
+                        'name': name,
+                        'id': pkg_id,
+                        'version': version,
+                        'available': available,
+                        'source': source,
+                    })
+        return pkgs
+
+    @staticmethod
+    def list_installed():
+        out, err, rc = WingetManager.run_winget(['list', '--accept-source-agreements', '--disable-interactivity'], timeout=120)
+        if rc not in (0, 1) or not out.strip():
+            return []
+        return WingetManager._parse_table(out)
+
+    @staticmethod
+    def search_all():
+        """获取 winget 源中所有可用软件包（最多 1000 个）"""
+        out, err, rc = WingetManager.run_winget(['search', '--source', 'winget', '-n', '1000'], timeout=180)
+        if rc not in (0, 1) or not out.strip():
+            return []
+        return WingetManager._parse_table(out)
+
+    @staticmethod
+    def search(query):
+        out, err, rc = WingetManager.run_winget(['search', query, '--accept-source-agreements', '--disable-interactivity'], timeout=60)
+        if rc not in (0, 1) or not out.strip():
+            return []
+        return WingetManager._parse_table(out)
+
+    @staticmethod
+    def _is_progress_line(text):
+        """
+        判断一行是否为 winget 的进度信息行（应该替换上一行显示）。
+
+        winget 实际输出格式分析：
+        - "(1/4) 已找到 MarkText [MarkText.MarkText] 版本 0.19.1" - 进度行
+        - "正在下载 https://..." - 下载行
+        - "已成功验证安装程序哈希" - 验证行
+        - "正在提取存档..." - 提取行
+        - "████████  1.29 MB / 5.00 GB" - 进度条（如果有）
+        """
+        if not text:
+            return False
+        import re
+
+        # 先去除 ANSI 转义序列（winget 输出可能包含颜色代码）
+        ansi_pattern = re.compile(r'\x1B\[[0-9;]*[a-zA-Z]')
+        clean_text = ansi_pattern.sub('', text)
+
+        # 去除可能的回车符 \r
+        clean_text = clean_text.replace('\r', '')
+
+        stripped = clean_text.strip()
+        if not stripped:
+            return False
+
+        # 排除错误信息行（这些行应该完整显示，不应该被替换）
+        error_keywords = ['错误', 'error', 'failed', 'cannot', '无法', '拒绝', '异常']
+        for kw in error_keywords:
+            if kw.lower() in stripped.lower():
+                return False
+
+        # 1) 包含 "(N/M)" 格式的进度指示（如 "(1/4) 已找到"）
+        if re.search(r'\(\d+/\d+\)', stripped):
+            return True
+
+        # 2) 中文进度关键词
+        progress_keywords = [
+            '正在下载', '正在提取', '正在验证', '正在安装', '正在启动',
+            '已成功验证', '已成功提取', '已成功安装',
+            '正在启动程序包安装',
+            '下载中', '验证中', '提取中', '安装中',
+        ]
+        for kw in progress_keywords:
+            if kw in stripped:
+                return True
+
+        # 3) 纯旋转字符行（整行只有 \\ / | - 空格）
+        if all(c in '\\/|- ' for c in stripped):
+            return True
+
+        # 4) Unicode 方块进度条字符（连续出现）
+        if re.search(r'[░▒▓█▄▀■]{2,}', stripped):
+            return True
+
+        # 5) 字节进度格式（如 "1.29 MB / 5.00 GB"）
+        if re.search(r'\d+[.,]?\d*\s*[KMGT]?B\s*/\s*\d+[.,]?\d*\s*[KMGT]?B', stripped, re.IGNORECASE):
+            return True
+
+        # 6) 下载速度（如 "1.5 MB/s"）
+        if re.search(r'\d+[.,]?\d*\s*[KMGT]?B\s*/\s*s', stripped, re.IGNORECASE):
+            return True
+
+        # 7) 百分比进度（如 "50%" 或 "100%"）
+        if re.search(r'\d+\s*%', stripped):
+            # 只在没有其他明确非进度内容时匹配
+            return True
+
+        return False
+
+    @staticmethod
+    def _run_streaming(cmd, callback=None):
+        """
+        流式运行 winget 命令，实时显示输出到日志面板。
+        - 同时捕获 stdout 和 stderr，原样输出
+        - \r\n：Windows 标准换行，新行追加
+        - 单独 \r：替换上一行（进度条更新）
+        - 单独 \n：新的一行
+        - 隐藏 winget 控制台窗口
+        """
+        try:
+            import os
+            import threading
+
+            is_windows = os.name == 'nt'
+
+            # 配置：隐藏窗口
+            startupinfo = None
+            creationflags = 0
+            if is_windows:
+                startupinfo = subprocess.STARTUPINFO()
+                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                startupinfo.wShowWindow = 0  # SW_HIDE
+                creationflags = 0x08000000  # CREATE_NO_WINDOW
+
+            # 启动进程：stdout 和 stderr 分别捕获
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                bufsize=0,
+                startupinfo=startupinfo,
+                creationflags=creationflags,
+            )
+
+            # 行缓冲区（跨 stdout/stderr 共享，因为 winget 可能混合输出）
+            line_buffer = bytearray()
+            # 线程锁：保护行缓冲区和 callback 调用
+            line_lock = threading.Lock()
+            last_was_cr = False
+
+            def process_output(raw_bytes):
+                """处理一批字节数据，按 \r/\n 切分后调用 callback 显示。"""
+                nonlocal last_was_cr
+                i = 0
+                while i < len(raw_bytes):
+                    b = raw_bytes[i]
+
+                    if b == 0x0D:  # 可能是 \r 或 \r\n
+                        # 检查下一个字节是不是 \n
+                        if i + 1 < len(raw_bytes) and raw_bytes[i + 1] == 0x0A:
+                            # \r\n：Windows 标准换行
+                            _flush_current_line(False)
+                            last_was_cr = False
+                            i += 2
+                        else:
+                            # 单独 \r：替换上一行（进度条）
+                            _flush_current_line(True)
+                            last_was_cr = True
+                            i += 1
+
+                    elif b == 0x0A:  # \n
+                        if last_was_cr and not line_buffer:
+                            # 上一批数据以 \r 结尾，本批开头是 \n（跨批次 \r\n）
+                            last_was_cr = False
+                            i += 1
+                            continue
+                        # 普通换行
+                        _flush_current_line(False)
+                        last_was_cr = False
+                        i += 1
+
+                    else:
+                        # 普通字符
+                        line_buffer.append(b)
+                        last_was_cr = False
+                        i += 1
+
+            def _flush_current_line(replace_last):
+                """将当前行缓冲区解码并通过 callback 输出。"""
+                if not line_buffer:
+                    # 空行不触发替换（避免空进度行覆盖正常日志）
+                    if callback and not replace_last:
+                        callback('', replace_last=False)
+                    return
+
+                decoded = WingetManager._decode(bytes(line_buffer))
+                line_buffer.clear()
+
+                if callback and decoded:
+                    # 如果传入的 replace_last=True（来自 \r），直接使用
+                    # 否则根据内容判断是否为进度行
+                    if not replace_last:
+                        stripped = decoded.strip()
+                        if stripped:
+                            replace_last = WingetManager._is_progress_line(stripped)
+                    callback(decoded, replace_last=replace_last)
+
+            def read_stream(stream):
+                """从一个管道循环读取数据。"""
+                while True:
+                    try:
+                        chunk = stream.read(4096)
+                    except Exception:
+                        break
+                    if not chunk:
+                        break
+                    with line_lock:
+                        process_output(chunk)
+
+            # 两个线程分别读 stdout 和 stderr
+            t1 = threading.Thread(target=read_stream, args=(proc.stdout,), daemon=True)
+            t2 = threading.Thread(target=read_stream, args=(proc.stderr,), daemon=True)
+            t1.start()
+            t2.start()
+
+            # 等待进程结束和线程完成
+            proc.wait()
+            t1.join(timeout=3.0)
+            t2.join(timeout=3.0)
+
+            # 处理残留的最后一行
+            with line_lock:
+                if line_buffer:
+                    decoded = WingetManager._decode(bytes(line_buffer))
+                    if callback and decoded:
+                        stripped = decoded.strip()
+                        is_progress = bool(stripped) and WingetManager._is_progress_line(stripped)
+                        callback(decoded, replace_last=is_progress)
+
+            return proc.returncode
+        except FileNotFoundError:
+            return -1
+
+    @staticmethod
+    def install(pkg_id, callback=None):
+        cmd = ['winget', 'install', '--exact', pkg_id, '--accept-source-agreements', '--accept-package-agreements']
+        return WingetManager._run_streaming(cmd, callback)
+
+    @staticmethod
+    def upgrade(pkg_id, callback=None):
+        cmd = ['winget', 'upgrade', '--exact', pkg_id, '--accept-source-agreements', '--accept-package-agreements']
+        return WingetManager._run_streaming(cmd, callback)
+
+    @staticmethod
+    def upgrade_all(callback=None):
+        cmd = ['winget', 'upgrade', '--all', '--accept-package-agreements', '--accept-source-agreements', '--include-unknown']
+        return WingetManager._run_streaming(cmd, callback)
+
+
 class DownloadTask:
     def __init__(self, task_id, software):
         self.task_id = task_id
@@ -909,13 +1030,66 @@ class SmartAppStoreApp:
         self.detected_versions = {}
         
         self.installed_apps = {}
+        self.winget_packages = []
+        self.winget_installed_ids = set()
+        self.winget_installed_map = {}
+        self.app_config = load_config()
+        self.auto_start_var = tk.BooleanVar(value=self.app_config.get('auto_start', False) or is_auto_start_enabled())
+        self.auto_update_var = tk.BooleanVar(value=self.app_config.get('auto_update_all', False))
         self.setup_ui()
         
-        # 后台扫描注册表，不阻塞UI
+        # 后台扫描注册表 + winget
         def do_scan():
             apps = InstalledAppScanner.scan_registry()
             self.root.after(0, lambda: self.on_scan_complete(apps))
         threading.Thread(target=do_scan, daemon=True).start()
+        threading.Thread(target=self._scan_winget_background, daemon=True).start()
+
+    def _scan_winget_background(self):
+        self.log("正在扫描 Winget 软件包...")
+        try:
+            pkgs = WingetManager.search_all()
+            self.winget_packages = pkgs
+        except Exception as e:
+            self.log(f"Winget 搜索全部软件包失败: {e}")
+            self.winget_packages = []
+        try:
+            installed = WingetManager.list_installed()
+            self.winget_installed_ids = {p['id'] for p in installed}
+            self.winget_installed_map = {p['id']: p for p in installed}
+        except Exception as e:
+            self.log(f"Winget 获取已安装列表失败: {e}")
+            self.winget_installed_ids = set()
+            self.winget_installed_map = {}
+        self.root.after(0, self._merge_winget_into_catalog)
+
+    def _merge_winget_into_catalog(self):
+        if not self.winget_packages:
+            self.log("未找到 Winget 软件包或 Winget 不可用")
+            return
+        for wp in self.winget_packages:
+            is_installed = wp['id'] in self.winget_installed_ids
+            installed_info = self.winget_installed_map.get(wp['id'], {})
+            entry = {
+                'id': f'winget_{wp["id"]}',
+                'name': wp['name'],
+                'version': installed_info.get('version', '') if is_installed else '',
+                'category': '由Winget提供的软件',
+                'winget_id': wp['id'],
+                'available_version': installed_info.get('available', '') or wp.get('version', ''),
+                'version_status': 'cached',
+                'installed': is_installed,
+            }
+            self.software_list.append(entry)
+        self.software_list.sort(key=lambda x: (
+            0 if not x['name'][0].isalnum() else (1 if x['name'][0].isdigit() else 2),
+            x['name'].lower()
+        ))
+        # 刷新分类下拉框
+        cats = ["全部", "已安装"] + sorted(set([s.get('category', '其他工具') for s in self.software_list]))
+        self.category_combo.configure(values=cats)
+        self.log(f"已加载 {len(self.winget_packages)} 个 Winget 软件包")
+        self.refresh_software_list()
 
     def on_scan_complete(self, apps):
         self.installed_apps = apps
@@ -926,7 +1100,8 @@ class SmartAppStoreApp:
 
     def load_cached_versions(self):
         """从缓存加载已检测的版本（按名称排序：特殊字符→数字→字母）"""
-        self.software_list = []
+        winget_entries = [s for s in self.software_list if s.get('category') == '由Winget提供的软件']
+        self.software_list = winget_entries
         for s in SOFTWARE_CATALOG:
             software = s.copy()
             software['version'] = '点击检测'
@@ -948,7 +1123,10 @@ class SmartAppStoreApp:
                             s['version_status'] = 'cached'
             except Exception as e:
                 print(f"缓存加载失败: {e}")
-
+        # 更新分类下拉
+        cats = ["全部", "已安装"] + sorted(set([s.get('category', '其他工具') for s in self.software_list]))
+        self.category_combo.configure(values=cats)
+ 
     def save_cached_versions(self):
         with open(CACHE_FILE, 'w', encoding='utf-8') as f:
             json.dump({
@@ -958,6 +1136,10 @@ class SmartAppStoreApp:
 
     def find_installed_version(self, software):
         """智能匹配已安装的版本 - 改进的算法"""
+        # Winget 包直接用 installed 标志和自带版本
+        if software.get('installed') and software.get('version'):
+            return {'version': software['version']}
+        
         display_names = software.get('display_names', [software.get('name')])
         
         # 精确匹配
@@ -990,7 +1172,7 @@ class SmartAppStoreApp:
                 if resp.status_code == 200:
                     data = resp.json()
                     latest = data.get('tag_name', '').lstrip('v')
-                    current = "1.0"
+                    current = "2.1"
                     if latest and latest > current:
                         self.root.after(0, lambda: messagebox.showinfo(
                             "发现新版本",
@@ -1001,48 +1183,57 @@ class SmartAppStoreApp:
         threading.Thread(target=do_check, daemon=True).start()
 
     def setup_ui(self):
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill='both', expand=True, padx=10, pady=10)
-        self.create_app_list_tab(self.notebook)
-        self.create_installed_software_tab(self.notebook)
-        self.create_downloads_tab(self.notebook)
-        self.create_authoritative_sources_tab(self.notebook)
-        self.create_custom_software_tab(self.notebook)
-        self.create_about_tab(self.notebook)
-        self.create_logs_tab(self.notebook)
+        self.tabview = ctk.CTkTabview(self.root, fg_color='#f0f2f5')
+        self.tabview.pack(fill='both', expand=True, padx=0, pady=0)
+        for name in ["应用商店", "软件列表", "下载管理", "设置", "权威源管理", "自定义软件", "制作团队", "日志"]:
+            self.tabview.add(name)
+        self.create_app_list_tab(self.tabview.tab("应用商店"))
+        self.create_installed_software_tab(self.tabview.tab("软件列表"))
+        self.create_downloads_tab(self.tabview.tab("下载管理"))
+        self.create_settings_tab(self.tabview.tab("设置"))
+        self.create_authoritative_sources_tab(self.tabview.tab("权威源管理"))
+        self.create_custom_software_tab(self.tabview.tab("自定义软件"))
+        self.create_about_tab(self.tabview.tab("制作团队"))
+        self.create_logs_tab(self.tabview.tab("日志"))
         self.current_page = 1
-        self.page_size = 100
+        self.page_size = 20
         self.root.after(2000, self.check_app_update)
+        self.root.after(5000, self.auto_update_if_enabled)
 
-    def create_authoritative_sources_tab(self, notebook):
+    def create_authoritative_sources_tab(self, src_frame):
         """创建权威源管理标签页"""
-        src_frame = ttk.Frame(notebook)
-        notebook.add(src_frame, text="权威源管理")
+        top_bar = ctk.CTkFrame(src_frame, fg_color='white', corner_radius=0, height=48)
+        top_bar.pack(fill='x')
+        top_bar.pack_propagate(False)
+        ctk.CTkLabel(top_bar, text="权威源管理", font=('Segoe UI', 14, 'bold'),
+                     text_color='#1a1a1a').pack(side='left', padx=15)
+        ctk.CTkButton(top_bar, text="添加新源", fg_color='#0078D4', hover_color='#005a9e',
+                      text_color='white', font=('Segoe UI', 11), width=80,
+                      command=self.show_add_source_dialog).pack(side='right', padx=5, pady=8)
+        ctk.CTkButton(top_bar, text="刷新列表", fg_color='#0078D4', hover_color='#005a9e',
+                      text_color='white', font=('Segoe UI', 11), width=80,
+                      command=self.refresh_sources_list).pack(side='right', padx=5, pady=8)
+        ctk.CTkButton(top_bar, text="保存所有", fg_color='#107c10', hover_color='#0b5e0b',
+                      text_color='white', font=('Segoe UI', 11), width=80,
+                      command=self.save_all_sources).pack(side='right', padx=5, pady=8)
         
-        # 顶部工具栏
-        top_bar = ttk.Frame(src_frame)
-        top_bar.pack(fill='x', padx=5, pady=5)
-        
-        ttk.Button(top_bar, text="添加新源", command=self.show_add_source_dialog).pack(side='left', padx=2)
-        ttk.Button(top_bar, text="刷新列表", command=self.refresh_sources_list).pack(side='left', padx=2)
-        ttk.Button(top_bar, text="保存所有", command=self.save_all_sources).pack(side='left', padx=2)
-        
-        # 源列表容器
-        container = ttk.Frame(src_frame)
+        container = ctk.CTkFrame(src_frame, fg_color='white', corner_radius=0)
         container.pack(fill='both', expand=True, padx=5, pady=5)
         
-        self.sources_tree = ttk.Treeview(container, columns=('id', 'name', 'source_type', 'active', 'last_update'), show='headings')
+        self.sources_tree = ttk.Treeview(container, columns=('id', 'name', 'category', 'source_type', 'active', 'last_update'), show='headings')
         self.sources_tree.heading('id', text='ID')
         self.sources_tree.heading('name', text='名称')
+        self.sources_tree.heading('category', text='分类')
         self.sources_tree.heading('source_type', text='类型')
         self.sources_tree.heading('active', text='启用')
         self.sources_tree.heading('last_update', text='最后更新')
         
-        self.sources_tree.column('id', width=150)
-        self.sources_tree.column('name', width=200)
-        self.sources_tree.column('source_type', width=100)
-        self.sources_tree.column('active', width=80)
-        self.sources_tree.column('last_update', width=120)
+        self.sources_tree.column('id', width=130)
+        self.sources_tree.column('name', width=180)
+        self.sources_tree.column('category', width=80)
+        self.sources_tree.column('source_type', width=80)
+        self.sources_tree.column('active', width=60)
+        self.sources_tree.column('last_update', width=100)
         
         scroll_v = ttk.Scrollbar(container, orient='vertical', command=self.sources_tree.yview)
         scroll_h = ttk.Scrollbar(container, orient='horizontal', command=self.sources_tree.xview)
@@ -1064,21 +1255,24 @@ class SmartAppStoreApp:
         
         self.refresh_sources_list()
 
-    def create_custom_software_tab(self, notebook):
+    def create_custom_software_tab(self, custom_frame):
         """创建自定义软件管理标签页"""
-        custom_frame = ttk.Frame(notebook)
-        notebook.add(custom_frame, text="自定义软件")
+        top_bar = ctk.CTkFrame(custom_frame, fg_color='white', corner_radius=0, height=48)
+        top_bar.pack(fill='x')
+        top_bar.pack_propagate(False)
+        ctk.CTkLabel(top_bar, text="自定义软件", font=('Segoe UI', 14, 'bold'),
+                     text_color='#1a1a1a').pack(side='left', padx=15)
+        ctk.CTkButton(top_bar, text="添加软件", fg_color='#0078D4', hover_color='#005a9e',
+                      text_color='white', font=('Segoe UI', 11), width=80,
+                      command=self.show_add_custom_software_dialog).pack(side='right', padx=5, pady=8)
+        ctk.CTkButton(top_bar, text="刷新列表", fg_color='#0078D4', hover_color='#005a9e',
+                      text_color='white', font=('Segoe UI', 11), width=80,
+                      command=self.refresh_custom_software_list).pack(side='right', padx=5, pady=8)
+        ctk.CTkButton(top_bar, text="保存所有", fg_color='#107c10', hover_color='#0b5e0b',
+                      text_color='white', font=('Segoe UI', 11), width=80,
+                      command=self.save_all_custom_software).pack(side='right', padx=5, pady=8)
         
-        # 顶部工具栏
-        top_bar = ttk.Frame(custom_frame)
-        top_bar.pack(fill='x', padx=5, pady=5)
-        
-        ttk.Button(top_bar, text="添加软件", command=self.show_add_custom_software_dialog).pack(side='left', padx=2)
-        ttk.Button(top_bar, text="刷新列表", command=self.refresh_custom_software_list).pack(side='left', padx=2)
-        ttk.Button(top_bar, text="保存所有", command=self.save_all_custom_software).pack(side='left', padx=2)
-        
-        # 自定义软件列表容器
-        container = ttk.Frame(custom_frame)
+        container = ctk.CTkFrame(custom_frame, fg_color='white', corner_radius=0)
         container.pack(fill='both', expand=True, padx=5, pady=5)
         
         self.custom_tree = ttk.Treeview(container, columns=('id', 'name', 'category', 'url'), show='headings')
@@ -1120,6 +1314,7 @@ class SmartAppStoreApp:
             self.sources_tree.insert('', 'end', values=(
                 source_id,
                 source.get('name', ''),
+                source.get('category', '官方软件'),
                 source.get('source', ''),
                 '是' if source.get('active', True) else '否',
                 source.get('last_update', '')
@@ -1141,7 +1336,11 @@ class SmartAppStoreApp:
     def save_all_sources(self):
         """保存所有权威源"""
         if save_authoritative_sources(AUTHORITATIVE_SOURCES):
-            messagebox.showinfo("成功", "权威源已保存!")
+            global SOFTWARE_CATALOG
+            SOFTWARE_CATALOG = rebuild_catalog()
+            self.load_cached_versions()
+            self.refresh_software_list()
+            messagebox.showinfo("成功", "权威源已保存并刷新!")
             self.log("已保存权威源配置")
         else:
             messagebox.showerror("错误", "保存失败!")
@@ -1149,24 +1348,8 @@ class SmartAppStoreApp:
     def save_all_custom_software(self):
         """保存所有自定义软件"""
         if save_custom_software_list(CUSTOM_SOFTWARE):
-            # 重新加载到软件目录
             global SOFTWARE_CATALOG
-            SOFTWARE_CATALOG = []
-            # 重新加载原始软件目录（从 software_db.json）
-            original_software = load_software_catalog()
-
-            SOFTWARE_CATALOG = original_software.copy()
-            catalog_ids = {s["id"] for s in SOFTWARE_CATALOG}
-            for software in CUSTOM_SOFTWARE:
-                if software.get("id") not in catalog_ids:
-                    SOFTWARE_CATALOG.append({
-                        "id": software.get("id"),
-                        "name": software.get("name"),
-                        "category": software.get("category", "其他工具"),
-                        "source": "custom",
-                        "display_names": [software.get("name")]
-                    })
-            # 刷新主列表
+            SOFTWARE_CATALOG = rebuild_catalog()
             self.load_cached_versions()
             self.refresh_software_list()
             messagebox.showinfo("成功", "自定义软件已保存并刷新!")
@@ -1189,12 +1372,11 @@ class SmartAppStoreApp:
             self.custom_menu.post(event.x_root, event.y_root)
 
     def show_add_source_dialog(self):
-        """显示添加源对话框"""
+        """显示添加权威源对话框"""
         dialog = tk.Toplevel(self.root)
-        dialog.title("添加新源")
-        dialog.geometry("500x400")
+        dialog.title("添加权威源")
+        dialog.geometry("500x450")
         
-        # 表单
         form_frame = ttk.Frame(dialog, padding=10)
         form_frame.pack(fill='both', expand=True)
         
@@ -1206,25 +1388,30 @@ class SmartAppStoreApp:
         name_var = tk.StringVar()
         ttk.Entry(form_frame, textvariable=name_var, width=40).grid(row=1, column=1, pady=2)
         
-        ttk.Label(form_frame, text="源类型:").grid(row=2, column=0, sticky='w', pady=2)
+        ttk.Label(form_frame, text="分类:").grid(row=2, column=0, sticky='w', pady=2)
+        category_var = tk.StringVar(value="官方软件")
+        category_combo = ttk.Combobox(form_frame, textvariable=category_var, values=["官方软件", "浏览器", "开发工具", "文本编辑", "压缩解压", "下载工具", "媒体播放", "视频编辑", "音频处理", "设计工具", "系统工具", "游戏平台", "远程桌面", "即时通讯", "邮件客户端", "虚拟化", "其他工具", "办公软件", "数据库工具", "API测试", "截图工具", "终端工具", "笔记工具"], state='readonly')
+        category_combo.grid(row=2, column=1, pady=2)
+        
+        ttk.Label(form_frame, text="源类型:").grid(row=3, column=0, sticky='w', pady=2)
         type_var = tk.StringVar(value="direct")
         type_combo = ttk.Combobox(form_frame, textvariable=type_var, values=["direct", "github", "google", "mozilla", "vlc", "python", "nodejs", "postman", "voidtools", "libreoffice", "krita", "obsidian"], state='readonly')
-        type_combo.grid(row=2, column=1, pady=2)
+        type_combo.grid(row=3, column=1, pady=2)
         
-        ttk.Label(form_frame, text="下载链接:").grid(row=3, column=0, sticky='w', pady=2)
+        ttk.Label(form_frame, text="下载链接:").grid(row=4, column=0, sticky='w', pady=2)
         url_var = tk.StringVar()
-        ttk.Entry(form_frame, textvariable=url_var, width=40).grid(row=3, column=1, pady=2)
+        ttk.Entry(form_frame, textvariable=url_var, width=40).grid(row=4, column=1, pady=2)
         
-        ttk.Label(form_frame, text="GitHub Owner (可选):").grid(row=4, column=0, sticky='w', pady=2)
+        ttk.Label(form_frame, text="GitHub Owner (可选):").grid(row=5, column=0, sticky='w', pady=2)
         owner_var = tk.StringVar()
-        ttk.Entry(form_frame, textvariable=owner_var, width=40).grid(row=4, column=1, pady=2)
+        ttk.Entry(form_frame, textvariable=owner_var, width=40).grid(row=5, column=1, pady=2)
         
-        ttk.Label(form_frame, text="GitHub Repo (可选):").grid(row=5, column=0, sticky='w', pady=2)
+        ttk.Label(form_frame, text="GitHub Repo (可选):").grid(row=6, column=0, sticky='w', pady=2)
         repo_var = tk.StringVar()
-        ttk.Entry(form_frame, textvariable=repo_var, width=40).grid(row=5, column=1, pady=2)
+        ttk.Entry(form_frame, textvariable=repo_var, width=40).grid(row=6, column=1, pady=2)
         
         active_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(form_frame, text="启用", variable=active_var).grid(row=6, column=0, columnspan=2, pady=5)
+        ttk.Checkbutton(form_frame, text="启用", variable=active_var).grid(row=7, column=0, columnspan=2, pady=5)
         
         def save_source():
             source_id = id_var.get()
@@ -1238,6 +1425,7 @@ class SmartAppStoreApp:
             source = {
                 "id": source_id,
                 "name": name_var.get(),
+                "category": category_var.get(),
                 "source": type_var.get(),
                 "download_url": url_var.get(),
                 "last_update": datetime.datetime.now().strftime("%Y-%m"),
@@ -1250,9 +1438,11 @@ class SmartAppStoreApp:
             
             AUTHORITATIVE_SOURCES[source_id] = source
             self.refresh_sources_list()
+            global SOFTWARE_CATALOG
+            SOFTWARE_CATALOG = rebuild_catalog()
             dialog.destroy()
         
-        ttk.Button(form_frame, text="保存", command=save_source).grid(row=7, column=0, columnspan=2, pady=10)
+        ttk.Button(form_frame, text="保存", command=save_source).grid(row=8, column=0, columnspan=2, pady=10)
 
     def edit_selected_source(self):
         """编辑选中的源"""
@@ -1280,28 +1470,34 @@ class SmartAppStoreApp:
         name_var = tk.StringVar(value=source.get("name", ""))
         ttk.Entry(form_frame, textvariable=name_var, width=40).grid(row=1, column=1, pady=2)
         
-        ttk.Label(form_frame, text="源类型:").grid(row=2, column=0, sticky='w', pady=2)
+        ttk.Label(form_frame, text="分类:").grid(row=2, column=0, sticky='w', pady=2)
+        category_var = tk.StringVar(value=source.get("category", "官方软件"))
+        category_combo = ttk.Combobox(form_frame, textvariable=category_var, values=["官方软件", "浏览器", "开发工具", "文本编辑", "压缩解压", "下载工具", "媒体播放", "视频编辑", "音频处理", "设计工具", "系统工具", "游戏平台", "远程桌面", "即时通讯", "邮件客户端", "虚拟化", "其他工具", "办公软件", "数据库工具", "API测试", "截图工具", "终端工具", "笔记工具"], state='readonly')
+        category_combo.grid(row=2, column=1, pady=2)
+        
+        ttk.Label(form_frame, text="源类型:").grid(row=3, column=0, sticky='w', pady=2)
         type_var = tk.StringVar(value=source.get("source", "direct"))
         type_combo = ttk.Combobox(form_frame, textvariable=type_var, values=["direct", "github", "google", "mozilla", "vlc", "python", "nodejs", "postman", "voidtools", "libreoffice", "krita", "obsidian"], state='readonly')
-        type_combo.grid(row=2, column=1, pady=2)
+        type_combo.grid(row=3, column=1, pady=2)
         
-        ttk.Label(form_frame, text="下载链接:").grid(row=3, column=0, sticky='w', pady=2)
+        ttk.Label(form_frame, text="下载链接:").grid(row=4, column=0, sticky='w', pady=2)
         url_var = tk.StringVar(value=source.get("download_url", ""))
-        ttk.Entry(form_frame, textvariable=url_var, width=40).grid(row=3, column=1, pady=2)
+        ttk.Entry(form_frame, textvariable=url_var, width=40).grid(row=4, column=1, pady=2)
         
-        ttk.Label(form_frame, text="GitHub Owner (可选):").grid(row=4, column=0, sticky='w', pady=2)
+        ttk.Label(form_frame, text="GitHub Owner (可选):").grid(row=5, column=0, sticky='w', pady=2)
         owner_var = tk.StringVar(value=source.get("owner", ""))
-        ttk.Entry(form_frame, textvariable=owner_var, width=40).grid(row=4, column=1, pady=2)
+        ttk.Entry(form_frame, textvariable=owner_var, width=40).grid(row=5, column=1, pady=2)
         
-        ttk.Label(form_frame, text="GitHub Repo (可选):").grid(row=5, column=0, sticky='w', pady=2)
+        ttk.Label(form_frame, text="GitHub Repo (可选):").grid(row=6, column=0, sticky='w', pady=2)
         repo_var = tk.StringVar(value=source.get("repo", ""))
-        ttk.Entry(form_frame, textvariable=repo_var, width=40).grid(row=5, column=1, pady=2)
+        ttk.Entry(form_frame, textvariable=repo_var, width=40).grid(row=6, column=1, pady=2)
         
         active_var = tk.BooleanVar(value=source.get("active", True))
-        ttk.Checkbutton(form_frame, text="启用", variable=active_var).grid(row=6, column=0, columnspan=2, pady=5)
+        ttk.Checkbutton(form_frame, text="启用", variable=active_var).grid(row=7, column=0, columnspan=2, pady=5)
         
         def update_source():
             source["name"] = name_var.get()
+            source["category"] = category_var.get()
             source["source"] = type_var.get()
             source["download_url"] = url_var.get()
             source["owner"] = owner_var.get()
@@ -1309,9 +1505,11 @@ class SmartAppStoreApp:
             source["active"] = active_var.get()
             source["last_update"] = datetime.datetime.now().strftime("%Y-%m")
             self.refresh_sources_list()
+            global SOFTWARE_CATALOG
+            SOFTWARE_CATALOG = rebuild_catalog()
             dialog.destroy()
         
-        ttk.Button(form_frame, text="更新", command=update_source).grid(row=7, column=0, columnspan=2, pady=10)
+        ttk.Button(form_frame, text="更新", command=update_source).grid(row=8, column=0, columnspan=2, pady=10)
 
     def on_source_double_click(self, event):
         self.edit_selected_source()
@@ -1328,6 +1526,8 @@ class SmartAppStoreApp:
             if source_id in AUTHORITATIVE_SOURCES:
                 del AUTHORITATIVE_SOURCES[source_id]
                 self.refresh_sources_list()
+                global SOFTWARE_CATALOG
+                SOFTWARE_CATALOG = rebuild_catalog()
                 self.log(f"已删除源: {source_id}")
 
     def toggle_selected_source(self):
@@ -1343,6 +1543,8 @@ class SmartAppStoreApp:
         source = AUTHORITATIVE_SOURCES[source_id]
         source["active"] = not source.get("active", True)
         self.refresh_sources_list()
+        global SOFTWARE_CATALOG
+        SOFTWARE_CATALOG = rebuild_catalog()
         self.log(f"已切换源 {source_id} 状态: {'启用' if source['active'] else '禁用'}")
 
     def show_add_custom_software_dialog(self):
@@ -1396,6 +1598,8 @@ class SmartAppStoreApp:
             }
             CUSTOM_SOFTWARE.append(software)
             self.refresh_custom_software_list()
+            global SOFTWARE_CATALOG
+            SOFTWARE_CATALOG = rebuild_catalog()
             dialog.destroy()
         
         ttk.Button(form_frame, text="保存", command=save_software).grid(row=5, column=0, columnspan=2, pady=10)
@@ -1449,6 +1653,8 @@ class SmartAppStoreApp:
             software["url"] = url_var.get()
             software["website"] = website_var.get()
             self.refresh_custom_software_list()
+            global SOFTWARE_CATALOG
+            SOFTWARE_CATALOG = rebuild_catalog()
             dialog.destroy()
         
         ttk.Button(form_frame, text="更新", command=update_software).grid(row=5, column=0, columnspan=2, pady=10)
@@ -1469,96 +1675,126 @@ class SmartAppStoreApp:
                 if s.get("id") == software_id:
                     del CUSTOM_SOFTWARE[i]
                     self.refresh_custom_software_list()
+                    global SOFTWARE_CATALOG
+                    SOFTWARE_CATALOG = rebuild_catalog()
                     self.log(f"已删除自定义软件: {software_id}")
                     break
 
-    def create_app_list_tab(self, notebook):
-        app_frame = ttk.Frame(notebook)
-        notebook.add(app_frame, text="应用商店")
+    def create_app_list_tab(self, app_frame):
+        # MS Store 风格顶栏
+        top_bar = ctk.CTkFrame(app_frame, fg_color='#0078D4', height=56, corner_radius=0)
+        top_bar.pack(fill='x')
+        top_bar.pack_propagate(False)
         
-        top_bar = ttk.Frame(app_frame)
-        top_bar.pack(fill='x', padx=5, pady=5)
+        ctk.CTkLabel(top_bar, text="SHMMPS 应用商店", text_color='white',
+                     font=('Segoe UI', 18, 'bold')).pack(side='left', padx=20)
         
         self.search_var = tk.StringVar()
         self.search_var.trace_add('write', self.on_search)
-        ttk.Label(top_bar, text="搜索:").pack(side='left', padx=2)
-        search_entry = ttk.Entry(top_bar, textvariable=self.search_var, width=40)
-        search_entry.pack(side='left', padx=2)
+        search_entry = ctk.CTkEntry(top_bar, textvariable=self.search_var, width=280,
+                                    placeholder_text="搜索软件...", fg_color='white', border_width=0)
+        search_entry.pack(side='left', padx=20, pady=12, ipady=2)
+        
+        self.status_label = ctk.CTkLabel(top_bar, text="就绪", text_color='white',
+                                         font=('Segoe UI', 11))
+        self.status_label.pack(side='right', padx=15)
+        
+        self.check_all_btn = ctk.CTkButton(top_bar, text="批量检测", fg_color='#005a9e',
+                                           hover_color='#004578', text_color='white',
+                                           font=('Segoe UI', 11), width=90, command=self.detect_all_versions)
+        self.check_all_btn.pack(side='right', padx=4)
+        
+        self.refresh_installed_btn = ctk.CTkButton(top_bar, text="刷新", fg_color='#005a9e',
+                                                   hover_color='#004578', text_color='white',
+                                                   font=('Segoe UI', 11), width=60, command=self.rescan_installed)
+        self.refresh_installed_btn.pack(side='right', padx=4)
+
+        self.winget_upgrade_all_top_btn = ctk.CTkButton(
+            top_bar, text="⬆ Winget 全部更新", fg_color='#8BC34A', hover_color='#7CB342',
+            text_color='white', font=('Segoe UI', 11, 'bold'), width=140,
+            command=self._winget_upgrade_all
+        )
+        self.winget_upgrade_all_top_btn.pack(side='right', padx=4)
+        
+        # 分类栏
+        cat_bar = ctk.CTkFrame(app_frame, fg_color='white', height=44, corner_radius=0)
+        cat_bar.pack(fill='x')
+        cat_bar.pack_propagate(False)
         
         self.category_var = tk.StringVar(value="全部")
-        category_frame = ttk.Frame(top_bar)
-        category_frame.pack(side='left', padx=20)
-        ttk.Label(category_frame, text="分类:").pack(side='left')
-        categories = ["全部"] + sorted(set([s.get('category', '其他工具') for s in self.software_list]))
-        self.category_combo = ttk.Combobox(category_frame, textvariable=self.category_var, width=15, state='readonly')
-        self.category_combo['values'] = categories
-        self.category_combo.pack(side='left', padx=5)
-        self.category_combo.bind('<<ComboboxSelected>>', self.on_category_change)
+        categories = ["全部", "已安装"] + sorted(set([s.get('category', '其他工具') for s in self.software_list]))
+        self.category_combo = ctk.CTkComboBox(cat_bar, variable=self.category_var, values=categories,
+                                              width=200, state='readonly', font=('Segoe UI', 11),
+                                              command=self.on_category_change)
+        self.category_combo.pack(side='left', padx=15, pady=6)
         
-        self.check_all_btn = ttk.Button(top_bar, text="批量检测最新版本", command=self.detect_all_versions)
-        self.check_all_btn.pack(side='right', padx=2)
+        self.winget_upgrade_all_btn = ctk.CTkButton(
+            cat_bar, text="🔄 升级全部 Winget", fg_color='#8BC34A', hover_color='#7CB342',
+            text_color='white', font=('Segoe UI', 11), width=150,
+            command=self._winget_upgrade_all
+        )
+        self.winget_upgrade_all_btn.pack(side='left', padx=5)
+        self.winget_upgrade_all_btn.pack_forget()  # 默认隐藏
         
-        self.refresh_installed_btn = ttk.Button(top_bar, text="重新扫描已安装", command=self.rescan_installed)
-        self.refresh_installed_btn.pack(side='right', padx=2)
+        ctk.CTkLabel(cat_bar, text=f"共 {len(self.software_list)} 款软件", text_color='#666',
+                     font=('Segoe UI', 11)).pack(side='right', padx=15)
         
-        self.status_label = ttk.Label(top_bar, text="就绪")
-        self.status_label.pack(side='left', padx=20)
-        
-        container = ttk.Frame(app_frame)
-        container.pack(fill='both', expand=True, padx=5, pady=5)
-        
-        self.canvas = tk.Canvas(container, bg='#e8e8e8', highlightthickness=0)
-        scroll_v = ttk.Scrollbar(container, orient='vertical', command=self.canvas.yview)
-        scroll_h = ttk.Scrollbar(container, orient='horizontal', command=self.canvas.xview)
-        
-        self.scroll_frame = ttk.Frame(self.canvas)
-        self.scroll_frame.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        
-        self.canvas.create_window((0, 0), window=self.scroll_frame, anchor="nw")
-        self.canvas.configure(yscrollcommand=scroll_v.set, xscrollcommand=scroll_h.set)
-        
-        self.canvas.pack(side='left', fill='both', expand=True)
-        scroll_v.pack(side='right', fill='y')
-        scroll_h.pack(side='bottom', fill='x')
+        # 内容容器 - 使用CTkScrollableFrame
+        self.scroll_frame = ctk.CTkScrollableFrame(app_frame, fg_color='#f0f2f5',
+                                                   corner_radius=0, scrollbar_button_color='#ccc')
+        self.scroll_frame.pack(fill='both', expand=True, padx=0, pady=0)
         
         # 分页控制栏
-        page_bar = ttk.Frame(app_frame)
-        page_bar.pack(fill='x', padx=5, pady=5)
+        page_bar = ctk.CTkFrame(app_frame, fg_color='white', height=44, corner_radius=0)
+        page_bar.pack(fill='x')
+        page_bar.pack_propagate(False)
         
-        self.prev_btn = ttk.Button(page_bar, text="◀ 上一页", command=self.prev_page)
-        self.prev_btn.pack(side='left', padx=5)
+        self.prev_btn = ctk.CTkButton(page_bar, text="◀ 上一页", fg_color='transparent',
+                                      text_color='#0078D4', hover_color='#e8f4fd',
+                                      font=('Segoe UI', 11), width=80, command=self.prev_page)
+        self.prev_btn.pack(side='left', padx=10, pady=6)
         
-        self.page_label = ttk.Label(page_bar, text="第 1 页 / 共 1 页")
-        self.page_label.pack(side='left', padx=20)
+        self.page_label = ctk.CTkLabel(page_bar, text="第 1 页 / 共 1 页", text_color='#333',
+                                       font=('Segoe UI', 11))
+        self.page_label.pack(side='left', padx=5)
         
-        self.next_btn = ttk.Button(page_bar, text="下一页 ▶", command=self.next_page)
-        self.next_btn.pack(side='left', padx=5)
+        self.next_btn = ctk.CTkButton(page_bar, text="下一页 ▶", fg_color='transparent',
+                                      text_color='#0078D4', hover_color='#e8f4fd',
+                                      font=('Segoe UI', 11), width=80, command=self.next_page)
+        self.next_btn.pack(side='left', padx=5, pady=6)
         
-        ttk.Label(page_bar, text="跳转到:").pack(side='left', padx=(20, 2))
+        ctk.CTkLabel(page_bar, text="跳转:", text_color='#333', font=('Segoe UI', 11)).pack(side='left', padx=(20, 2))
         self.jump_var = tk.StringVar()
-        jump_entry = ttk.Entry(page_bar, textvariable=self.jump_var, width=5)
-        jump_entry.pack(side='left')
+        jump_entry = ctk.CTkEntry(page_bar, textvariable=self.jump_var, width=50,
+                                  font=('Segoe UI', 11), border_width=1)
+        jump_entry.pack(side='left', padx=2)
         jump_entry.bind('<Return>', self.jump_to_page)
-        ttk.Button(page_bar, text="GO", command=self.jump_to_page, width=3).pack(side='left', padx=2)
+        ctk.CTkButton(page_bar, text="GO", fg_color='#0078D4', hover_color='#005a9e',
+                      text_color='white', font=('Segoe UI', 10, 'bold'),
+                      width=40, command=self.jump_to_page).pack(side='left', padx=2)
         
-        ttk.Label(page_bar, text="每页:").pack(side='left', padx=(40, 2))
-        self.page_size_var = tk.StringVar(value="100")
-        page_size_combo = ttk.Combobox(page_bar, textvariable=self.page_size_var, width=6, state='readonly',
-                                       values=['20', '50', '100', '200', '500'])
+        ctk.CTkLabel(page_bar, text="每页:", text_color='#333', font=('Segoe UI', 11)).pack(side='left', padx=(20, 2))
+        self.page_size_var = tk.StringVar(value="20")
+        page_size_combo = ctk.CTkComboBox(page_bar, variable=self.page_size_var,
+                                          values=['20', '50', '100', '200', '500'],
+                                          width=80, state='readonly', font=('Segoe UI', 11),
+                                          command=self.on_page_size_change)
         page_size_combo.pack(side='left')
-        page_size_combo.bind('<<ComboboxSelected>>', self.on_page_size_change)
 
-    def create_installed_software_tab(self, notebook):
-        frame = ttk.Frame(notebook)
-        notebook.add(frame, text="软件列表")
+    def create_installed_software_tab(self, frame):
+        top_bar = ctk.CTkFrame(frame, fg_color='white', corner_radius=0, height=48)
+        top_bar.pack(fill='x')
+        top_bar.pack_propagate(False)
+        ctk.CTkLabel(top_bar, text="已安装软件列表", font=('Segoe UI', 14, 'bold'),
+                     text_color='#1a1a1a').pack(side='left', padx=15)
+        ctk.CTkButton(top_bar, text="刷新列表", fg_color='#0078D4', hover_color='#005a9e',
+                      text_color='white', font=('Segoe UI', 11), width=80,
+                      command=self.refresh_installed_software_list).pack(side='right', padx=5, pady=8)
+        ctk.CTkButton(top_bar, text="重新扫描", fg_color='#0078D4', hover_color='#005a9e',
+                      text_color='white', font=('Segoe UI', 11), width=80,
+                      command=self.rescan_installed).pack(side='right', padx=5, pady=8)
 
-        top_bar = ttk.Frame(frame)
-        top_bar.pack(fill='x', padx=5, pady=5)
-        ttk.Label(top_bar, text="已安装软件列表", font=('Arial', 12, 'bold')).pack(side='left')
-        ttk.Button(top_bar, text="刷新列表", command=self.refresh_installed_software_list).pack(side='right', padx=2)
-        ttk.Button(top_bar, text="重新扫描已安装", command=self.rescan_installed).pack(side='right', padx=2)
-
-        container = ttk.Frame(frame)
+        container = ctk.CTkFrame(frame, fg_color='white', corner_radius=0)
         container.pack(fill='both', expand=True, padx=5, pady=5)
 
         columns = ('name', 'version', 'location', 'action')
@@ -1646,10 +1882,14 @@ class SmartAppStoreApp:
         if version_info:
             url = version_info.get('download_url', '')
             ver = version_info.get('version', '')
+            installed_ver = info.get('version', '') if info else ''
+            if installed_ver and ver and compare_versions(installed_ver, ver) >= 0:
+                messagebox.showinfo("提示", f"{name} 当前版本 ({installed_ver}) 已是最新 ({ver})，无需更新")
+                return
             if url:
                 self.log(f"找到 {name} 最新版本 {ver}，开始下载...")
                 self.start_download(sid, url)
-                self.notebook.select(1)
+                self.tabview.set("下载管理")
             else:
                 messagebox.showinfo("提示", f"已获取 {name} 的最新版本信息 ({ver})，但无下载链接")
         else:
@@ -1695,73 +1935,329 @@ class SmartAppStoreApp:
         else:
             self.log(f"跳过 {name} 卸载结果检查")
 
-    def create_downloads_tab(self, notebook):
-        dl_frame = ttk.Frame(notebook)
-        notebook.add(dl_frame, text="下载管理")
+    def create_downloads_tab(self, dl_frame):
+        dl_top = ctk.CTkFrame(dl_frame, fg_color='white', corner_radius=0, height=48)
+        dl_top.pack(fill='x')
+        dl_top.pack_propagate(False)
+        ctk.CTkLabel(dl_top, text="下载任务", font=('Segoe UI', 14, 'bold'),
+                     text_color='#1a1a1a').pack(side='left', padx=15)
+        ctk.CTkButton(dl_top, text="清理已完成/失败", fg_color='#0078D4', hover_color='#005a9e',
+                      text_color='white', font=('Segoe UI', 11), width=120,
+                      command=self.cleanup_completed_tasks).pack(side='right', padx=10, pady=8)
         
-        dl_top = ttk.Frame(dl_frame)
-        dl_top.pack(fill='x', padx=5, pady=5)
-        
-        ttk.Label(dl_top, text="下载任务").pack(side='left')
-        
-        ttk.Button(dl_top, text="清理已完成/失败", command=self.cleanup_completed_tasks).pack(side='right', padx=2)
-        
-        self.dl_container = ttk.Frame(dl_frame)
-        self.dl_container.pack(fill='both', expand=True, padx=5, pady=5)
-        
-        self.dl_canvas = tk.Canvas(self.dl_container, bg='white')
-        dl_scroll = ttk.Scrollbar(self.dl_container, orient='vertical', command=self.dl_canvas.yview)
-        self.dl_task_frame = ttk.Frame(self.dl_canvas)
-        self.dl_task_frame.bind("<Configure>", lambda e: self.dl_canvas.configure(scrollregion=self.dl_canvas.bbox("all")))
-        self.dl_canvas.create_window((0, 0), window=self.dl_task_frame, anchor="nw")
-        self.dl_canvas.configure(yscrollcommand=dl_scroll.set)
-        
-        self.dl_canvas.pack(side='left', fill='both', expand=True)
-        dl_scroll.pack(side='right', fill='y')
+        self.dl_task_frame = ctk.CTkScrollableFrame(dl_frame, fg_color='white', corner_radius=0)
+        self.dl_task_frame.pack(fill='both', expand=True, padx=5, pady=5)
 
-    def create_about_tab(self, notebook):
-        about_frame = ttk.Frame(notebook)
-        notebook.add(about_frame, text="制作团队")
+    def create_settings_tab(self, frame):
+        center = ctk.CTkScrollableFrame(frame, fg_color='transparent')
+        center.pack(fill='both', expand=True, padx=40, pady=30)
 
-        center = ttk.Frame(about_frame)
+        ctk.CTkLabel(center, text="应用设置", font=('Segoe UI', 18, 'bold'),
+                     text_color='#0078D4').pack(anchor='w', pady=(0, 20))
+
+        # 设置卡片
+        card1 = ctk.CTkFrame(center, fg_color='white', corner_radius=8, border_width=1, border_color='#e8e8e8')
+        card1.pack(fill='x', pady=8)
+
+        self.auto_start_cb = ctk.CTkCheckBox(
+            card1, text="开机自启 - 系统启动时自动运行本应用",
+            variable=self.auto_start_var,
+            font=('Segoe UI', 12),
+            command=self.on_auto_start_toggle
+        )
+        self.auto_start_cb.pack(anchor='w', padx=16, pady=(14, 4))
+
+        ctk.CTkLabel(card1, text="启用后每次开机自动打开 SHMMPS 应用商店",
+                     font=('Segoe UI', 10), text_color='#888').pack(anchor='w', padx=36, pady=(0, 14))
+
+        card2 = ctk.CTkFrame(center, fg_color='white', corner_radius=8, border_width=1, border_color='#e8e8e8')
+        card2.pack(fill='x', pady=8)
+
+        self.auto_update_cb = ctk.CTkCheckBox(
+            card2, text="自动更新所有软件 - 启动时自动检查并更新已安装软件",
+            variable=self.auto_update_var,
+            font=('Segoe UI', 12),
+            command=self.on_auto_update_toggle
+        )
+        self.auto_update_cb.pack(anchor='w', padx=16, pady=(14, 4))
+
+        ctk.CTkLabel(card2, text="启动后自动扫描已安装软件并匹配最新版本，自动下载更新",
+                     font=('Segoe UI', 10), text_color='#888').pack(anchor='w', padx=36, pady=(0, 14))
+
+    def on_auto_start_toggle(self):
+        enabled = self.auto_start_var.get()
+        ok = set_auto_start(enabled)
+        if ok:
+            self.app_config['auto_start'] = enabled
+            save_config(self.app_config)
+            self.log(f"开机自启已{'开启' if enabled else '关闭'}")
+        else:
+            messagebox.showerror("错误", "设置开机自启失败，请以管理员权限运行")
+
+    def on_auto_update_toggle(self):
+        enabled = self.auto_update_var.get()
+        self.app_config['auto_update_all'] = enabled
+        save_config(self.app_config)
+        self.log(f"自动更新已{'开启' if enabled else '关闭'}")
+
+    def auto_update_if_enabled(self):
+        """启动时如果开启了自动更新，则在后台检查所有已匹配软件的更新"""
+        if not self.auto_update_var.get():
+            return
+        self.log("自动更新已开启，开始检查已安装软件的更新...")
+        threading.Thread(target=self._do_auto_update, daemon=True).start()
+
+    def _do_auto_update(self):
+        """后台执行自动更新逻辑"""
+        catalog_map = {}
+        for s in SOFTWARE_CATALOG:
+            catalog_map[s['name'].lower()] = s
+            for dn in s.get('display_names', []):
+                catalog_map[dn.lower()] = s
+
+        updated = 0
+        for name, info in self.installed_apps.items():
+            s = catalog_map.get(name.lower())
+            if not s:
+                continue
+            installed_ver = info.get('version', '')
+            if not installed_ver:
+                continue
+            # 检测最新版本
+            version_info = VersionDetector.detect_from_software(s['id'])
+            if not version_info:
+                continue
+            latest_ver = version_info.get('version', '')
+            download_url = version_info.get('download_url', '')
+            if not latest_ver or not download_url:
+                continue
+            # 比较版本，仅 installed < catalog 时才更新
+            cmp = compare_versions(installed_ver, latest_ver)
+            if cmp >= 0:
+                continue
+            self.root.after(0, lambda sid=s['id'], url=download_url: self.start_download(sid, url))
+            updated += 1
+            time.sleep(0.5)
+
+        self.root.after(0, lambda: self.log(f"自动更新完成，共更新 {updated} 个软件"))
+
+    def create_about_tab(self, about_frame):
+        center = ctk.CTkFrame(about_frame, fg_color='transparent')
         center.place(relx=0.5, rely=0.5, anchor='center')
 
-        ttk.Label(center, text="SHMMPS", font=('Arial', 24, 'bold'), foreground='#1976d2').pack(pady=(0, 10))
-        ttk.Label(center, text="制作团队", font=('Arial', 14), foreground='#555').pack(pady=(0, 20))
+        ctk.CTkLabel(center, text="SHMMPS", font=('Segoe UI', 28, 'bold'),
+                     text_color='#0078D4').pack(pady=(0, 6))
+        ctk.CTkLabel(center, text="制作团队", font=('Segoe UI', 14),
+                     text_color='#555').pack(pady=(0, 20))
+
+        info_card = ctk.CTkFrame(center, fg_color='white', corner_radius=8,
+                                 border_width=1, border_color='#e8e8e8')
+        info_card.pack(padx=20, pady=(0, 30))
 
         info_text = """上海木木个人工作室
 Shanghai Mumu Personal Studio
 
-SHMMPS应用商店 v1.0
+SHMMPS应用商店 v2.1
 聚合 30 万+ 款软件
 覆盖 30 个分类
 
 © 2026 SHMMPS All Rights Reserved"""
-        ttk.Label(center, text=info_text, font=('Arial', 10), foreground='#666', justify='center').pack(pady=(0, 30))
+        ctk.CTkLabel(info_card, text=info_text, font=('Segoe UI', 11),
+                     text_color='#555', justify='center').pack(padx=40, pady=24)
 
-        btn_frame = ttk.Frame(center)
-        btn_frame.pack()
-        self.update_check_btn = ttk.Button(btn_frame, text="检查应用更新", command=self.check_app_update)
+        self.update_check_btn = ctk.CTkButton(center, text="检查应用更新",
+                                              fg_color='#0078D4', hover_color='#005a9e',
+                                              text_color='white', font=('Segoe UI', 11),
+                                              width=140, command=self.check_app_update)
         self.update_check_btn.pack()
 
-        ttk.Label(center, text="https://github.com/ShanghaiMumuPersonalStudio/Appstore",
-                  font=('Arial', 8), foreground='#2196f3', cursor='hand2').pack(pady=(20, 0))
+        ctk.CTkLabel(center, text="https://github.com/ShanghaiMumuPersonalStudio/Appstore",
+                     font=('Segoe UI', 9), text_color='#0078D4').pack(pady=(20, 0))
 
-    def create_logs_tab(self, notebook):
-        log_frame = ttk.Frame(notebook)
-        notebook.add(log_frame, text="日志")
-        
-        self.log_text = tk.Text(log_frame, wrap='word')
+    def create_logs_tab(self, log_frame):
+        self.log_text = tk.Text(log_frame, wrap='word', bd=0, padx=10, pady=10,
+                                font=('Consolas', 10))
         log_scroll = ttk.Scrollbar(log_frame, orient='vertical', command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_scroll.set)
         
         self.log_text.pack(side='left', fill='both', expand=True)
         log_scroll.pack(side='right', fill='y')
 
-    def log(self, message):
-        timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        self.log_text.insert(tk.END, f"[{timestamp}] {message}\n")
-        self.log_text.see(tk.END)
+    def _parse_ansi_colors(self, text):
+        """
+        解析 ANSI 颜色代码（SGR 序列），返回 (plain_text, segments)。
+        segments: [(text, color_tag), ...] 用于带颜色渲染
+        支持的颜色：黑、红、绿、黄、蓝、紫、青、白 及其亮色版本
+        """
+        import re
+        
+        # ANSI SGR 颜色映射表（前景色 30-37，90-97；背景色 40-47，100-107）
+        fg_colors = {
+            '30': '#000000', '31': '#E53935', '32': '#43A047', '33': '#FDD835',
+            '34': '#1E88E5', '35': '#8E24AA', '36': '#00ACC1', '37': '#F5F5F5',
+            '90': '#616161', '91': '#FF5252', '92': '#69F0AE', '93': '#FFFF00',
+            '94': '#448AFF', '95': '#E040FB', '96': '#18FFFF', '97': '#FFFFFF',
+        }
+        bg_colors = {
+            '40': '#000000', '41': '#E53935', '42': '#43A047', '43': '#FDD835',
+            '44': '#1E88E5', '45': '#8E24AA', '46': '#00ACC1', '47': '#F5F5F5',
+            '100': '#616161', '101': '#FF5252', '102': '#69F0AE', '103': '#FFFF00',
+            '104': '#448AFF', '105': '#E040FB', '106': '#18FFFF', '107': '#FFFFFF',
+        }
+        
+        # 匹配 SGR 序列：\x1B[ 参数 m
+        pattern = re.compile(r'\x1B\[([0-9;]*)m')
+        
+        segments = []
+        current_fg = None
+        current_bg = None
+        current_bold = False
+        last_pos = 0
+        
+        for match in pattern.finditer(text):
+            # 添加之前的纯文本
+            plain_part = text[last_pos:match.start()]
+            if plain_part:
+                # 为这段文本生成 tag（基于颜色和加粗状态）
+                tag_parts = []
+                if current_fg:
+                    tag_parts.append(f'fg_{current_fg}')
+                if current_bg:
+                    tag_parts.append(f'bg_{current_bg}')
+                if current_bold:
+                    tag_parts.append('bold')
+                tag = '_'.join(tag_parts) if tag_parts else None
+                
+                # 确保 tag 在 Text 组件中定义
+                if tag and not self.log_text.tag_names(tag):
+                    self._configure_color_tag(tag, current_fg, current_bg, current_bold)
+                
+                segments.append((plain_part, tag))
+            
+            # 解析 SGR 参数
+            params = match.group(1)
+            if not params:  # \x1B[m 重置
+                current_fg = None
+                current_bg = None
+                current_bold = False
+            else:
+                for param in params.split(';'):
+                    p = param.strip() or '0'
+                    if p == '0':  # 重置
+                        current_fg = None
+                        current_bg = None
+                        current_bold = False
+                    elif p == '1':  # 加粗
+                        current_bold = True
+                    elif p == '22':  # 取消加粗
+                        current_bold = False
+                    elif p in fg_colors:  # 前景色
+                        current_fg = fg_colors[p]
+                    elif p in bg_colors:  # 背景色
+                        current_bg = bg_colors[p]
+                    elif p == '39':  # 默认前景色
+                        current_fg = None
+                    elif p == '49':  # 默认背景色
+                        current_bg = None
+            
+            last_pos = match.end()
+        
+        # 添加最后一段纯文本
+        final_part = text[last_pos:]
+        if final_part:
+            tag_parts = []
+            if current_fg:
+                tag_parts.append(f'fg_{current_fg}')
+            if current_bg:
+                tag_parts.append(f'bg_{current_bg}')
+            if current_bold:
+                tag_parts.append('bold')
+            tag = '_'.join(tag_parts) if tag_parts else None
+            if tag and not self.log_text.tag_names(tag):
+                self._configure_color_tag(tag, current_fg, current_bg, current_bold)
+            segments.append((final_part, tag))
+        
+        # 返回 (纯文本, 带颜色的分段)
+        plain_text = pattern.sub('', text)
+        return plain_text, segments
+
+    def _configure_color_tag(self, tag, fg, bg, bold):
+        """在 Text 组件中配置一个颜色 tag"""
+        config = {}
+        if fg:
+            config['foreground'] = fg
+        if bg:
+            config['background'] = bg
+        if bold:
+            config['font'] = ('Consolas', 10, 'bold')
+        if config:
+            self.log_text.tag_configure(tag, **config)
+
+    def _log_ui(self, message, replace_last=False):
+        """
+        实际执行 UI 更新的内部方法（只能在主线程调用）。
+        replace_last=True 时，删除最后一行并替换为当前消息（用于 winget 进度条更新）
+        自动解析 ANSI 颜色代码，以对应颜色显示
+        """
+        try:
+            self.log_text.configure(state='normal')
+            timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            timestamp_line = f"[{timestamp}] "
+
+            # 解析 ANSI 颜色代码
+            plain_message, segments = self._parse_ansi_colors(message)
+
+            if replace_last:
+                # 删除最后一行：从最后一行开头到文档末尾（包含末尾的换行）
+                # Tk Text 组件末尾自动包含一个换行符，end-1l 定位到最后一行开头
+                last_line_start = self.log_text.index("end-1l linestart")
+                # 检查是否真的有内容可以删除（非空文档）
+                if last_line_start != "1.0" or self.log_text.get("1.0", "end-1c"):
+                    self.log_text.delete(last_line_start, "end")
+                else:
+                    self.log_text.delete("1.0", "end")
+
+                # 如果删除后文档非空，需要加一个换行来分隔
+                if self.log_text.get("1.0", "end-1c").strip():
+                    self.log_text.insert("end", "\n")
+            else:
+                # 普通模式：在末尾追加新行
+                if self.log_text.get("1.0", "end-1c").strip():
+                    self.log_text.insert("end", "\n")
+
+            # 插入时间戳和消息内容
+            self.log_text.insert("end", timestamp_line)
+
+            # 插入带颜色的消息内容
+            if segments:
+                for segment_text, tag in segments:
+                    if tag:
+                        self.log_text.insert("end", segment_text, tag)
+                    else:
+                        self.log_text.insert("end", segment_text)
+            else:
+                self.log_text.insert("end", plain_message)
+
+            self.log_text.see("end")
+            self.log_text.configure(state='disabled')
+        except Exception as e:
+            # 静默处理日志写入失败，避免 winget 线程因 UI 问题崩溃
+            pass
+
+    def log(self, message, replace_last=False):
+        """
+        线程安全的日志写入方法。
+        自动检测是否在主线程：
+          - 主线程：直接调用 _log_ui 更新
+          - 非主线程（如 winget 线程）：通过 root.after() 调度到主线程
+        replace_last=True 时，替换最后一行（用于 winget 进度条更新）
+        """
+        import threading
+        if threading.current_thread() is threading.main_thread():
+            self._log_ui(message, replace_last)
+        else:
+            # 从非主线程调用：通过 after() 调度到主线程
+            self.root.after(0, lambda msg=message, rl=replace_last: self._log_ui(msg, rl))
 
     def cleanup_completed_tasks(self):
         to_remove = []
@@ -1788,10 +2284,28 @@ SHMMPS应用商店 v1.0
         # 仅检测当前页显示的软件
         search_text = self.search_var.get().lower()
         category = self.category_var.get()
+        
+        # 构建已安装名称集合
+        installed_names = {n.lower() for n in self.installed_apps}
+        def _is_installed(sw):
+            if sw.get('installed'):
+                return True
+            if sw.get('name', '').lower() in installed_names:
+                return True
+            for dn in sw.get('display_names', []):
+                if dn.lower() in installed_names:
+                    return True
+            return False
+        
         filtered = []
         for software in self.software_list:
             match_search = search_text in software.get('name', '').lower() or search_text in software.get('category', '').lower()
-            match_category = category == "全部" or software.get('category') == category
+            if category == "全部":
+                match_category = True
+            elif category == "已安装":
+                match_category = _is_installed(software)
+            else:
+                match_category = software.get('category') == category
             if match_search and match_category:
                 filtered.append(software)
         
@@ -1804,7 +2318,7 @@ SHMMPS应用商店 v1.0
             return
         
         self.checking_updates = True
-        self.check_all_btn.config(state='disabled', text="正在检测版本...")
+        self.check_all_btn.configure(state='disabled', text="正在检测版本...")
         
         import concurrent.futures
         from threading import Lock
@@ -1817,6 +2331,11 @@ SHMMPS应用商店 v1.0
         
         def check_one(software):
             nonlocal success_count, fail_count, done_count
+            # 跳过 Winget 软件包（本身已有版本信息）
+            if software.get('category') == '由Winget提供的软件':
+                with results_lock:
+                    done_count += 1
+                return
             try:
                 version_info = VersionDetector.detect_from_software(software['id'])
                 with results_lock:
@@ -1841,7 +2360,7 @@ SHMMPS应用商店 v1.0
                 return
             with results_lock:
                 d, t, s, f = done_count, total, success_count, fail_count
-            self.status_label.config(text=f"正在检测: {d}/{t} ({s}成功, {f}失败)")
+            self.status_label.configure(text=f"正在检测: {d}/{t} ({s}成功, {f}失败)")
             self.root.after(200, update_status)
         
         def on_complete():
@@ -1849,8 +2368,8 @@ SHMMPS应用商店 v1.0
             self.refresh_software_list()
             with results_lock:
                 s, f = success_count, fail_count
-            self.status_label.config(text=f"检测完成: {s}成功, {f}失败")
-            self.check_all_btn.config(state='normal', text="批量检测最新版本")
+            self.status_label.configure(text=f"检测完成: {s}成功, {f}失败")
+            self.check_all_btn.configure(state='normal', text="批量检测最新版本")
             self.checking_updates = False
         
         def do_detection():
@@ -1869,6 +2388,12 @@ SHMMPS应用商店 v1.0
     def on_category_change(self, *args):
         self.current_page = 1
         self.refresh_software_list()
+        # 显示/隐藏 Winget 升级全部按钮
+        if hasattr(self, 'winget_upgrade_all_btn'):
+            if self.category_var.get() == '由Winget提供的软件':
+                self.winget_upgrade_all_btn.pack(side='left', padx=5)
+            else:
+                self.winget_upgrade_all_btn.pack_forget()
     
     def prev_page(self):
         if self.current_page > 1:
@@ -1889,12 +2414,28 @@ SHMMPS应用商店 v1.0
             page = int(self.jump_var.get())
             if page < 1:
                 page = 1
-            # Calculate total pages from filtered count
+            
+            # 计算已安装名称集合
+            installed_names = {n.lower() for n in self.installed_apps}
+            def _is_installed(sw):
+                if sw.get('installed'):
+                    return True
+                if sw.get('name', '').lower() in installed_names:
+                    return True
+                for dn in sw.get('display_names', []):
+                    if dn.lower() in installed_names:
+                        return True
+                return False
+            
             search_text = self.search_var.get().lower()
             category = self.category_var.get()
             total = sum(1 for s in self.software_list
                        if (search_text in s.get('name', '').lower() or search_text in s.get('category', '').lower())
-                       and (category == "全部" or s.get('category') == category))
+                       and (
+                           category == "全部" or
+                           (category == "已安装" and _is_installed(s)) or
+                           (category != "已安装" and s.get('category') == category)
+                       ))
             total_pages = max(1, (total + self.page_size - 1) // self.page_size)
             if page > total_pages:
                 page = total_pages
@@ -1910,10 +2451,31 @@ SHMMPS应用商店 v1.0
         search_text = self.search_var.get().lower()
         category = self.category_var.get()
         
+        # 构建已安装名称集合用于快速查找
+        installed_names = set()
+        for name in self.installed_apps:
+            installed_names.add(name.lower())
+        
+        def is_installed(sw):
+            if sw.get('installed'):
+                return True
+            sw_name = sw.get('name', '').lower()
+            if sw_name in installed_names:
+                return True
+            for dn in sw.get('display_names', []):
+                if dn.lower() in installed_names:
+                    return True
+            return False
+        
         filtered = []
         for software in self.software_list:
             match_search = search_text in software.get('name', '').lower() or search_text in software.get('category', '').lower()
-            match_category = category == "全部" or software.get('category') == category
+            if category == "全部":
+                match_category = True
+            elif category == "已安装":
+                match_category = is_installed(software)
+            else:
+                match_category = software.get('category') == category
             if match_search and match_category:
                 filtered.append(software)
         
@@ -1936,53 +2498,113 @@ SHMMPS应用商店 v1.0
             col_idx = i % cols
             self.create_software_card(software, row_idx, col_idx)
         
-        self.page_label.config(text=f"第 {self.current_page} 页 / 共 {total_pages} 页 (共 {total} 个)")
-        self.prev_btn.config(state='normal' if self.current_page > 1 else 'disabled')
-        self.next_btn.config(state='normal' if self.current_page < total_pages else 'disabled')
-        self.status_label.config(text=f"显示 {len(page_items)} / 共 {total} 个软件")
+        self.page_label.configure(text=f"第 {self.current_page} 页 / 共 {total_pages} 页 (共 {total} 个)")
+        self.prev_btn.configure(state='normal' if self.current_page > 1 else 'disabled')
+        self.next_btn.configure(state='normal' if self.current_page < total_pages else 'disabled')
+        self.status_label.configure(text=f"显示 {len(page_items)} / 共 {total} 个软件")
 
     def create_software_card(self, software, row, col):
-        card_frame = tk.Frame(self.scroll_frame, bg='white', borderwidth=2, relief='groove', width=250, height=280)
-        card_frame.grid(row=row, column=col, padx=8, pady=8, sticky='n')
-        card_frame.pack_propagate(False)
+        is_winget = software.get('category') == '由Winget提供的软件'
+        card = ctk.CTkFrame(self.scroll_frame, fg_color='white', corner_radius=8,
+                            width=230, height=270 if is_winget else 250,
+                            border_width=1, border_color='#e8e8e8')
+        card.grid(row=row, column=col, padx=8, pady=8, sticky='n')
+        card.pack_propagate(False)
         
         name = software.get('name', 'Unknown')
         version = software.get('version', '点击检测')
         category = software.get('category', '其他工具')
         status = software.get('version_status', 'unknown')
+        initial = name[0].upper() if name else '?'
+        winget_id = software.get('winget_id', '')
         
-        tk.Label(card_frame, text=name, bg='white', font=('Arial', 11, 'bold'), wraplength=240).pack(pady=(10, 5))
+        icon_color = '#8BC34A' if is_winget else '#0078D4'
+        icon = ctk.CTkFrame(card, fg_color=icon_color, width=44, height=44, corner_radius=8)
+        icon.pack(pady=(14, 6))
+        icon.pack_propagate(False)
+        ctk.CTkLabel(icon, text=initial, text_color='white',
+                     font=('Segoe UI', 18, 'bold')).place(relx=0.5, rely=0.5, anchor='center')
         
-        tk.Label(card_frame, text=f"[{category}]", bg='#e3f2fd', font=('Arial', 8), fg='#1976d2').pack()
+        ctk.CTkLabel(card, text=name, text_color='#1a1a1a',
+                     font=('Segoe UI', 11, 'bold'), wraplength=210).pack(pady=(0, 3))
+        
+        cat_color = '#8BC34A' if is_winget else '#0078D4'
+        ctk.CTkLabel(card, text=category, text_color=cat_color,
+                     font=('Segoe UI', 9)).pack(pady=(0, 4))
         
         installed_info = self.find_installed_version(software)
         if installed_info:
-            installed_status = f"✓ 已安装: {installed_info.get('version', '未知')}"
-            tk.Label(card_frame, text=installed_status, bg='white', font=('Arial', 9), fg='#28a745').pack(pady=2)
+            ctk.CTkLabel(card, text=f"已安装 {installed_info.get('version', '')}",
+                         text_color='#107c10', font=('Segoe UI', 10)).pack(pady=(0, 2))
         else:
-            tk.Label(card_frame, text="未安装", bg='white', font=('Arial', 9), fg='#666').pack(pady=2)
+            ctk.CTkLabel(card, text="未安装", text_color='#888',
+                         font=('Segoe UI', 10)).pack(pady=(0, 2))
         
-        version_color = '#28a745' if status == 'success' else '#ffc107' if status == 'cached' else '#dc3545'
-        tk.Label(card_frame, text=f"最新版本: {version}", bg='white', font=('Arial', 9, 'bold'), fg=version_color).pack(pady=2)
+        if is_winget:
+            avail = software.get('available_version', '')
+            if avail:
+                vcolor = '#ff8c00'
+                vtext = f"可用: {avail}"
+            else:
+                vcolor = '#107c10'
+                vtext = version
+        else:
+            vcolor = '#107c10' if status == 'success' else '#ff8c00' if status == 'cached' else '#888'
+            vtext = f"最新: {version}"
+        ctk.CTkLabel(card, text=vtext, text_color=vcolor,
+                     font=('Segoe UI', 10, 'bold')).pack(pady=(0, 6))
         
-        button_frame = tk.Frame(card_frame, bg='white')
-        button_frame.pack(pady=10)
+        btn_frame = ctk.CTkFrame(card, fg_color='transparent')
+        btn_frame.pack(pady=(0, 10))
         
-        def detect_single():
-            threading.Thread(target=lambda: self.detect_single_version(software), daemon=True).start()
-        
-        ttk.Button(button_frame, text="检测版本", command=detect_single).pack(side='left', padx=2)
-        
-        def download_sw():
-            self.add_download_task(software)
-        
-        btn_text = "更新" if installed_info else "安装"
-        btn_color = '#ffc107' if installed_info else '#007bff'
-        tk.Button(button_frame, text=btn_text, bg=btn_color, fg='white', command=download_sw, relief='flat', cursor='hand2').pack(side='left', padx=2)
+        # Winget 包特殊处理
+        if is_winget:
+            ctk.CTkButton(btn_frame, text="安装/升级", fg_color='#8BC34A',
+                          text_color='white', font=('Segoe UI', 10, 'bold'),
+                          width=80, height=28, corner_radius=4,
+                          command=lambda wid=winget_id, nm=name: self._winget_install(wid, nm)
+                          ).pack(side='left', padx=3)
+        else:
+            ctk.CTkButton(btn_frame, text="检测", fg_color='#f0f0f0', hover_color='#e0e0e0',
+                          text_color='#333', font=('Segoe UI', 10), width=60, height=28, corner_radius=4,
+                          command=lambda: threading.Thread(target=lambda: self.detect_single_version(software), daemon=True).start()
+                          ).pack(side='left', padx=3)
+            
+            if installed_info and status in ('success', 'cached'):
+                installed_ver = installed_info.get('version', '')
+                catalog_ver = software.get('version', '')
+                if installed_ver and catalog_ver and catalog_ver != '点击检测' and compare_versions(installed_ver, catalog_ver) >= 0:
+                    btn_text = "已是最新"
+                    btn_bg = '#888'
+                    btn_cmd = None
+                else:
+                    btn_text = "更新"
+                    btn_bg = '#ff8c00'
+                    btn_cmd = lambda: self.add_download_task(software)
+            elif installed_info:
+                btn_text = "更新"
+                btn_bg = '#ff8c00'
+                btn_cmd = lambda: self.add_download_task(software)
+            else:
+                btn_text = "安装"
+                btn_bg = '#0078D4'
+                btn_cmd = lambda: self.add_download_task(software)
+
+            b = ctk.CTkButton(btn_frame, text=btn_text, fg_color=btn_bg,
+                              text_color='white', font=('Segoe UI', 10, 'bold'),
+                              width=70, height=28, corner_radius=4)
+            if btn_cmd:
+                b.configure(command=btn_cmd)
+            else:
+                b.configure(state='disabled')
+            b.pack(side='left', padx=3)
     
     def detect_single_version(self, software):
+        # Winget 软件包已有版本信息，无需检测
+        if software.get('category') == '由Winget提供的软件':
+            return
         original_status = self.status_label.cget('text')
-        self.root.after(0, lambda: self.status_label.config(text=f"正在检测 {software['name']}..."))
+        self.root.after(0, lambda: self.status_label.configure(text=f"正在检测 {software['name']}..."))
         
         version_info = VersionDetector.detect_from_software(software['id'])
         
@@ -1998,7 +2620,7 @@ SHMMPS应用商店 v1.0
             self.log(f"✗ {software['name']}: 无法获取最新版本")
         
         self.save_cached_versions()
-        self.root.after(0, lambda: self.status_label.config(text=original_status))
+        self.root.after(0, lambda: self.status_label.configure(text=original_status))
         self.root.after(0, self.refresh_software_list)
     
     def rescan_installed(self):
@@ -2089,10 +2711,15 @@ SHMMPS应用商店 v1.0
             self.create_task_card(task)
     
     def create_task_card(self, task):
-        frame = tk.Frame(self.dl_task_frame, bg='white', borderwidth=2, relief='groove')
-        frame.pack(fill='x', padx=5, pady=5)
+        frame = ctk.CTkFrame(self.dl_task_frame, fg_color='white', corner_radius=6,
+                             border_width=1, border_color='#e8e8e8')
+        frame.pack(fill='x', padx=5, pady=4)
         
-        tk.Label(frame, text=task.software.get('name'), bg='white', font=('Arial', 10, 'bold')).pack(side='left', padx=5)
+        top_row = ctk.CTkFrame(frame, fg_color='transparent')
+        top_row.pack(fill='x', padx=12, pady=(8, 2))
+        
+        ctk.CTkLabel(top_row, text=task.software.get('name'), text_color='#1a1a1a',
+                     font=('Segoe UI', 12, 'bold')).pack(side='left')
         
         status_text = {
             'waiting': '等待中',
@@ -2103,20 +2730,31 @@ SHMMPS应用商店 v1.0
             'cancelled': '已取消'
         }.get(task.status, '未知')
         
-        tk.Label(frame, text=status_text, bg='white').pack(side='left', padx=20)
+        status_color = {'waiting': '#888', 'downloading': '#0078D4', 'installing': '#ff8c00',
+                        'completed': '#107c10', 'failed': '#d32f2f', 'cancelled': '#888'}.get(task.status, '#888')
+        ctk.CTkLabel(top_row, text=status_text, text_color=status_color,
+                     font=('Segoe UI', 11)).pack(side='right')
         
-        button_frame = tk.Frame(frame, bg='white')
-        button_frame.pack(side='right', padx=5)
+        if task.status == 'downloading':
+            pb = ctk.CTkProgressBar(frame, progress_color='#0078D4', height=6, corner_radius=3)
+            pb.pack(fill='x', padx=12, pady=(0, 8))
+            pb.set(task.progress / 100.0)
+        
+        btn_row = ctk.CTkFrame(frame, fg_color='transparent')
+        btn_row.pack(fill='x', padx=12, pady=(0, 8))
         
         if task.status in ['downloading', 'waiting']:
-            tk.Button(button_frame, text="取消", bg='#dc3545', fg='white',
-                     command=lambda t=task: self.cancel_task(t), relief='flat').pack(side='right', padx=2)
+            ctk.CTkButton(btn_row, text="取消", fg_color='#d32f2f', hover_color='#b71c1c',
+                          text_color='white', font=('Segoe UI', 10), width=60, height=26, corner_radius=4,
+                          command=lambda t=task: self.cancel_task(t)).pack(side='right', padx=2)
         elif task.status in ['completed', 'failed', 'cancelled']:
-            tk.Button(button_frame, text="删除", bg='#6c757d', fg='white',
-                     command=lambda t=task: self.delete_task(t), relief='flat').pack(side='right', padx=2)
+            ctk.CTkButton(btn_row, text="删除", fg_color='#888', hover_color='#666',
+                          text_color='white', font=('Segoe UI', 10), width=60, height=26, corner_radius=4,
+                          command=lambda t=task: self.delete_task(t)).pack(side='right', padx=2)
             if task.status == 'failed':
-                tk.Button(button_frame, text="重试", bg='#28a745', fg='white',
-                         command=lambda t=task: self.retry_task(t), relief='flat').pack(side='right', padx=2)
+                ctk.CTkButton(btn_row, text="重试", fg_color='#107c10', hover_color='#0b5e0b',
+                              text_color='white', font=('Segoe UI', 10), width=60, height=26, corner_radius=4,
+                              command=lambda t=task: self.retry_task(t)).pack(side='right', padx=2)
     
     def cancel_task(self, task):
         task.cancel_event.set()
@@ -2140,9 +2778,138 @@ SHMMPS应用商店 v1.0
             del self.download_tasks[task.task_id]
         self.update_download_task_list()
 
+    # ─── Winget 方法 ──────────────────────────────────────────────
+
+    def _winget_install(self, winget_id, name):
+        self.log(f"[Winget] 开始安装/升级: {name}")
+        task_id = f"winget_{int(time.time())}"
+        task = DownloadTask(task_id, {'name': name, 'id': winget_id})
+        task.status = 'downloading'
+        self.download_tasks[task_id] = task
+        self.update_download_task_list()
+
+        _progress_re = re.compile(r'\((\d+)/(\d+)\)')
+        _updater_id = [None]
+
+        def _schedule_ui():
+            if _updater_id[0] is not None:
+                self.root.after_cancel(_updater_id[0])
+            _updater_id[0] = self.root.after(150, self.update_download_task_list)
+
+        def wrapper(line, replace_last=False):
+            self.log(f"[Winget] {line}", replace_last=replace_last)
+            t = self.download_tasks.get(task_id)
+            if t:
+                m = _progress_re.search(line)
+                if m:
+                    cur = int(m.group(1))
+                    total = int(m.group(2))
+                    if total > 0:
+                        t.progress = int(cur / total * 100)
+                _schedule_ui()
+
+        def run():
+            rc = WingetManager.install(winget_id, callback=wrapper)
+            t = self.download_tasks.get(task_id)
+            if t:
+                t.status = 'completed' if rc == 0 else 'failed'
+                if rc != 0:
+                    t.error_message = f'返回码 {rc}'
+                if _updater_id[0] is not None:
+                    self.root.after_cancel(_updater_id[0])
+                self.root.after(0, self.update_download_task_list)
+            if rc == 0:
+                self.log(f"✓ [Winget] {name} 安装/升级成功")
+                self._refresh_winget_list()
+            else:
+                self.log(f"✗ [Winget] {name} 安装/升级失败 (返回码={rc})")
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _winget_upgrade_all(self):
+        self.log("[Winget] 开始升级所有 Winget 软件包...")
+        task_id = f"winget_upgrade_{int(time.time())}"
+        task = DownloadTask(task_id, {'name': 'Winget 批量升级', 'id': '__winget_upgrade_all__'})
+        task.status = 'downloading'
+        self.download_tasks[task_id] = task
+        self.update_download_task_list()
+
+        _progress_re = re.compile(r'\((\d+)/(\d+)\)')
+        _updater_id = [None]
+
+        def _schedule_ui():
+            if _updater_id[0] is not None:
+                self.root.after_cancel(_updater_id[0])
+            _updater_id[0] = self.root.after(150, self.update_download_task_list)
+
+        def wrapper(line, replace_last=False):
+            self.log(f"[Winget] {line}", replace_last=replace_last)
+            t = self.download_tasks.get(task_id)
+            if t:
+                m = _progress_re.search(line)
+                if m:
+                    cur = int(m.group(1))
+                    total = int(m.group(2))
+                    if total > 0:
+                        t.progress = int(cur / total * 100)
+                _schedule_ui()
+
+        def run():
+            rc = WingetManager.upgrade_all(callback=wrapper)
+            t = self.download_tasks.get(task_id)
+            if t:
+                t.status = 'completed' if rc == 0 else 'failed'
+                if rc != 0:
+                    t.error_message = f'返回码 {rc}'
+                if _updater_id[0] is not None:
+                    self.root.after_cancel(_updater_id[0])
+                self.root.after(0, self.update_download_task_list)
+            if rc == 0:
+                self.log("✓ [Winget] 所有软件包升级完成")
+            else:
+                self.log(f"✗ [Winget] 升级过程完成 (返回码={rc})")
+            self._refresh_winget_list()
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _refresh_winget_list(self):
+        def scan():
+            try:
+                pkgs = WingetManager.search_all()
+                self.winget_packages = pkgs
+                installed = WingetManager.list_installed()
+                self.winget_installed_ids = {p['id'] for p in installed}
+                self.winget_installed_map = {p['id']: p for p in installed}
+                self.root.after(0, self._rebuild_software_list_with_winget)
+            except Exception as e:
+                self.log(f"Winget 刷新失败: {e}")
+        threading.Thread(target=scan, daemon=True).start()
+
+    def _rebuild_software_list_with_winget(self):
+        # 移除旧的 winget 条目，重新注入新的
+        self.software_list = [s for s in self.software_list if s.get('category') != '由Winget提供的软件']
+        for wp in self.winget_packages:
+            is_installed = wp['id'] in self.winget_installed_ids
+            installed_info = self.winget_installed_map.get(wp['id'], {})
+            self.software_list.append({
+                'id': f'winget_{wp["id"]}',
+                'name': wp['name'],
+                'version': installed_info.get('version', '') if is_installed else '',
+                'category': '由Winget提供的软件',
+                'winget_id': wp['id'],
+                'available_version': installed_info.get('available', '') or wp.get('version', ''),
+                'version_status': 'cached',
+                'installed': is_installed,
+            })
+        self.software_list.sort(key=lambda x: (
+            0 if not x['name'][0].isalnum() else (1 if x['name'][0].isdigit() else 2),
+            x['name'].lower()
+        ))
+        self.refresh_software_list()
+
 
 def main():
-    root = tk.Tk()
+    root = ctk.CTk()
     app = SmartAppStoreApp(root)
     root.mainloop()
 
