@@ -6,6 +6,7 @@ from tkinter import ttk, messagebox
 import json
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 import winreg
 import subprocess
@@ -707,56 +708,92 @@ class WingetManager:
                 pass
 
     @staticmethod
+    def _disp_width(text):
+        """计算字符串在控制台的显示宽度（中日韩等宽字符占 2 列）"""
+        import unicodedata
+        return sum(2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1 for ch in text)
+
+    @staticmethod
+    def _find_disp_index(text, sub):
+        """返回子串 sub 在 text 中的起始显示列，未找到返回 -1"""
+        idx = text.find(sub)
+        if idx < 0:
+            return -1
+        return WingetManager._disp_width(text[:idx])
+
+    @staticmethod
+    def _slice_disp(text, start, end):
+        """按显示列区间 [start, end) 截取文本"""
+        import unicodedata
+        buf = []
+        pos = 0
+        for ch in text:
+            w = 2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1
+            if pos >= end:
+                break
+            if pos >= start:
+                buf.append(ch)
+            pos += w
+        return ''.join(buf).strip()
+
+    @staticmethod
     def _parse_table(out):
-        """解析 winget 的固定宽度表格输出"""
+        """
+        解析 winget 的固定宽度表格输出。
+        各列表格内容可能占满列宽（列间只剩 1 个空格），因此不能按
+        连续空格切分，改为根据表头各列的起始显示列做定宽切片。
+        """
+        # 列名（中文 / 英文），search 结果的“匹配”列按可用版本处理
+        columns = [
+            ('name', ('名称', 'Name')),
+            ('id', ('ID', 'Id')),
+            ('version', ('版本', 'Version')),
+            ('available', ('可用', 'Available', '匹配', 'Match')),
+            ('source', ('源', 'Source')),
+        ]
         pkgs = []
-        lines = out.splitlines()
-        header_found = False
-        for line in lines:
-            # 跳过分隔线（全是 - 和空格的行）
-            if line.strip().startswith('---'):
-                header_found = True
+        starts = None
+        keys = []
+        for line in out.splitlines():
+            if starts is None:
+                # 定位表头各列起点
+                found = {}
+                for key, names in columns:
+                    for n in names:
+                        pos = WingetManager._find_disp_index(line, n)
+                        if pos >= 0:
+                            found[key] = pos
+                            break
+                if 'name' in found and 'id' in found:
+                    starts = found
+                    # 只保留表头中存在的列，并按起始列排序
+                    keys = sorted(starts.keys(), key=lambda k: starts[k])
                 continue
-            if not header_found:
-                # 跳过表头行之前的行（如版本信息等）
-                if '名称' in line or 'Name' in line:
-                    header_found = True
+
+            stripped = line.strip()
+            if not stripped or stripped.startswith('-'):
                 continue
-            line = line.strip()
-            if not line:
+
+            row = {}
+            for i, key in enumerate(keys):
+                start = starts[key]
+                end = starts[keys[i + 1]] if i + 1 < len(keys) else 10 ** 6
+                row[key] = WingetManager._slice_disp(line, start, end)
+
+            pkg_id = row.get('id', '')
+            # ID 只允许字母数字和 . - _ +，可过滤掉汇总提示行（如“3 升级可用。”）
+            if not pkg_id or not re.match(r'^[A-Za-z0-9._+\-]+$', pkg_id):
                 continue
-            # 按连续空格分割
-            parts = re.split(r'\s{2,}', line)
-            if len(parts) >= 2:
-                name = parts[0].strip()
-                pkg_id = parts[1].strip()
-                version = ''
-                available = ''
-                source = ''
-                if len(parts) >= 3:
-                    version = parts[2].strip()
-                if len(parts) >= 4:
-                    # 当有4部分时，第4个可能是available也可能是source
-                    last = parts[-1].strip()
-                    # 检查是否是msstore/winget
-                    if last in ('winget', 'msstore', 'msstore'):
-                        source = last
-                        if len(parts) >= 5:
-                            available = parts[3].strip()
-                    else:
-                        available = last
-                        if len(parts) >= 5:
-                            source = parts[4].strip()
-                if pkg_id and pkg_id != 'Id' and source in ('winget', ''):
-                    if not source:
-                        source = 'winget'
-                    pkgs.append({
-                        'name': name,
-                        'id': pkg_id,
-                        'version': version,
-                        'available': available,
-                        'source': source,
-                    })
+            source = row.get('source', '') or 'winget'
+            if source != 'winget':
+                continue
+            pkgs.append({
+                'name': row.get('name', ''),
+                'id': pkg_id,
+                'version': row.get('version', ''),
+                'available': row.get('available', ''),
+                'source': source,
+            })
         return pkgs
 
     @staticmethod
@@ -778,6 +815,14 @@ class WingetManager:
     def search(query):
         out, err, rc = WingetManager.run_winget(['search', query, '--accept-source-agreements', '--disable-interactivity'], timeout=60)
         if rc not in (0, 1) or not out.strip():
+            return []
+        return WingetManager._parse_table(out)
+
+    @staticmethod
+    def list_upgradable():
+        """获取可升级的软件包列表"""
+        out, err, rc = WingetManager.run_winget(['upgrade'], timeout=120)
+        if not out.strip():
             return []
         return WingetManager._parse_table(out)
 
@@ -988,19 +1033,38 @@ class WingetManager:
             return -1
 
     @staticmethod
+    def _run_window(cmd, callback=None):
+        """
+        在新控制台窗口中直接运行 winget，不做任何管道处理。
+        winget 原生输出图形化进度条和 ANSI 颜色。
+        """
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                creationflags=subprocess.CREATE_NEW_CONSOLE,
+            )
+            rc = proc.wait()
+            if callback:
+                if rc == 0:
+                    callback('操作已完成', replace_last=False)
+                else:
+                    callback(f'操作失败 (返回码={rc})', replace_last=False)
+            return rc
+        except FileNotFoundError:
+            return -1
+
+    @staticmethod
     def install(pkg_id, callback=None):
         cmd = ['winget', 'install', '--exact', pkg_id, '--accept-source-agreements', '--accept-package-agreements']
-        return WingetManager._run_streaming(cmd, callback)
+        return WingetManager._run_window(cmd, callback)
 
     @staticmethod
-    def upgrade(pkg_id, callback=None):
-        cmd = ['winget', 'upgrade', '--exact', pkg_id, '--accept-source-agreements', '--accept-package-agreements']
-        return WingetManager._run_streaming(cmd, callback)
-
-    @staticmethod
-    def upgrade_all(callback=None):
-        cmd = ['winget', 'upgrade', '--all', '--accept-package-agreements', '--accept-source-agreements', '--include-unknown']
-        return WingetManager._run_streaming(cmd, callback)
+    def upgrade_stream(pkg_id, callback=None):
+        """流式升级单个软件包（隐藏窗口，输出通过 callback 回传）"""
+        cmd = ['winget', 'upgrade', '--exact', pkg_id,
+               '--accept-source-agreements', '--accept-package-agreements',
+               '--disable-interactivity']
+        return WingetManager._run_streaming(cmd, callback=callback)
 
 
 class DownloadTask:
@@ -1172,7 +1236,7 @@ class SmartAppStoreApp:
                 if resp.status_code == 200:
                     data = resp.json()
                     latest = data.get('tag_name', '').lstrip('v')
-                    current = "2.1"
+                    current = "3.0"
                     if latest and latest > current:
                         self.root.after(0, lambda: messagebox.showinfo(
                             "发现新版本",
@@ -2057,7 +2121,7 @@ class SmartAppStoreApp:
         info_text = """上海木木个人工作室
 Shanghai Mumu Personal Studio
 
-SHMMPS应用商店 v2.1
+SHMMPS应用商店 v3.0
 聚合 30 万+ 款软件
 覆盖 30 个分类
 
@@ -2827,47 +2891,65 @@ SHMMPS应用商店 v2.1
         threading.Thread(target=run, daemon=True).start()
 
     def _winget_upgrade_all(self):
-        self.log("[Winget] 开始升级所有 Winget 软件包...")
-        task_id = f"winget_upgrade_{int(time.time())}"
-        task = DownloadTask(task_id, {'name': 'Winget 批量升级', 'id': '__winget_upgrade_all__'})
-        task.status = 'downloading'
-        self.download_tasks[task_id] = task
-        self.update_download_task_list()
-
-        _progress_re = re.compile(r'\((\d+)/(\d+)\)')
-        _updater_id = [None]
-
-        def _schedule_ui():
-            if _updater_id[0] is not None:
-                self.root.after_cancel(_updater_id[0])
-            _updater_id[0] = self.root.after(150, self.update_download_task_list)
-
-        def wrapper(line, replace_last=False):
-            self.log(f"[Winget] {line}", replace_last=replace_last)
-            t = self.download_tasks.get(task_id)
-            if t:
-                m = _progress_re.search(line)
-                if m:
-                    cur = int(m.group(1))
-                    total = int(m.group(2))
-                    if total > 0:
-                        t.progress = int(cur / total * 100)
-                _schedule_ui()
+        self.log("[Winget] 正在获取可升级软件包列表...")
 
         def run():
-            rc = WingetManager.upgrade_all(callback=wrapper)
+            try:
+                upgradable = WingetManager.list_upgradable()
+            except Exception as e:
+                self.log(f"✗ [Winget] 获取可升级列表失败: {e}")
+                return
+            if not upgradable:
+                self.log("[Winget] 没有可升级的软件包")
+                return
+
+            total = len(upgradable)
+            self.log(f"[Winget] 共 {total} 个软件包可升级，开始多线程更新（线程上限 16）")
+
+            task_id = f"winget_upgrade_{int(time.time())}"
+            task = DownloadTask(task_id, {'name': f'Winget 批量升级 ({total} 个)', 'id': '__winget_upgrade_all__'})
+            task.status = 'downloading'
+            self.download_tasks[task_id] = task
+            self.root.after(0, self.update_download_task_list)
+
+            completed = [0]
+            failed = [0]
+            done_lock = threading.Lock()
+
+            def upgrade_one(pkg):
+                name = pkg.get('name') or pkg['id']
+
+                def cb(line, replace_last=False):
+                    if line.strip():
+                        self.log(f"[Winget] {name}: {line}")
+
+                rc = WingetManager.upgrade_stream(pkg['id'], callback=cb)
+                with done_lock:
+                    completed[0] += 1
+                    if rc == 0:
+                        self.log(f"✓ [Winget] {name} 升级成功")
+                    else:
+                        failed[0] += 1
+                        self.log(f"✗ [Winget] {name} 升级失败 (返回码={rc})")
+                    t = self.download_tasks.get(task_id)
+                    if t:
+                        t.progress = int(completed[0] / total * 100)
+                    self.root.after(0, self.update_download_task_list)
+
+            # 每个可升级软件包一个子线程，线程上限 16
+            with ThreadPoolExecutor(max_workers=min(16, total)) as executor:
+                futures = [executor.submit(upgrade_one, pkg) for pkg in upgradable]
+                for f in as_completed(futures):
+                    pass
+
             t = self.download_tasks.get(task_id)
             if t:
-                t.status = 'completed' if rc == 0 else 'failed'
-                if rc != 0:
-                    t.error_message = f'返回码 {rc}'
-                if _updater_id[0] is not None:
-                    self.root.after_cancel(_updater_id[0])
+                t.status = 'completed' if failed[0] == 0 else 'failed'
+                t.progress = 100
+                if failed[0]:
+                    t.error_message = f'{failed[0]} 个软件包升级失败'
                 self.root.after(0, self.update_download_task_list)
-            if rc == 0:
-                self.log("✓ [Winget] 所有软件包升级完成")
-            else:
-                self.log(f"✗ [Winget] 升级过程完成 (返回码={rc})")
+            self.log(f"[Winget] 批量升级完成：成功 {completed[0] - failed[0]} 个，失败 {failed[0]} 个")
             self._refresh_winget_list()
 
         threading.Thread(target=run, daemon=True).start()

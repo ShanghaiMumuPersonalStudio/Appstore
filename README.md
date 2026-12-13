@@ -11,21 +11,22 @@
 
 ### 🌟 软件核心能力
 
+- （v3.0新增） **多线程下载安装软件，更节省时间，提升工作效率**
 - 快速下载官方软件或检查软件更新
 - 快速检查本机软件是否需要更新
+- 软件管理，快速卸载/更新指定软件
 
 ### 🔗 运行条件
 
 ✅ **系统要求**：Windows 10 及以上（Windows 8 理论兼容，未完整测试）  
 ❌ **其他系统**：仅支持 Windows，本软件软件源没有Linux/macOS   的安装包，可以修改custom_software.json自行添加
+✅ **依赖**：Python 3.10及以上，winget（一般内置于windows系统）
 
 ### 🔗 文件说明
 
-- authoritative_sources.json：权威源配置 - 用于获取软件最新版本信息
+- authoritative_sources.json：权威源配置 - 用于获取自定义软件最新版本信息（如来自Github的软件列表）
 
-- custom_software.json：自定义软件列表 - 用于添加权威源中找不到的软件（如国内软件）
-
-- software_db.json：海量软件数据库 - 算法聚合生成
+- custom_software.json：自定义软件列表 - 用于添加权威源中找不到的软件（如部分国内软件及开源软件）
 
 ### 📝 开源与免责
 
