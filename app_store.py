@@ -230,12 +230,6 @@ AUTHORITATIVE_SOURCES = load_authoritative_sources()
 CUSTOM_SOFTWARE = load_custom_software_list()
 
 
-# 清空权威源和自定义软件，保留配置项（用户高度自定义，避免法律问题）
-AUTHORITATIVE_SOURCES.clear()
-save_authoritative_sources(AUTHORITATIVE_SOURCES)
-CUSTOM_SOFTWARE.clear()
-save_custom_software_list(CUSTOM_SOFTWARE)
-
 SOFTWARE_CATALOG = rebuild_catalog()
 
 
