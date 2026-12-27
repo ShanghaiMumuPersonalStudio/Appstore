@@ -3074,7 +3074,7 @@ SHMMPS应用商店 v4.0
                 return
 
             total = len(upgradable)
-            self.log(f"[Winget] 共 {total} 个软件包可升级，开始多线程更新（线程上限 16）")
+            self.log(f"[Winget] 共 {total} 个软件包可升级，开始多线程更新（不限制线程数）")
 
             task_id = f"winget_upgrade_{int(time.time())}"
             task = DownloadTask(task_id, {'name': f'Winget 批量升级 ({total} 个)', 'id': '__winget_upgrade_all__'})
@@ -3106,8 +3106,7 @@ SHMMPS应用商店 v4.0
                         t.progress = int(completed[0] / total * 100)
                     self.root.after(0, self.update_download_task_list)
 
-            # 每个可升级软件包一个子线程，线程上限 16
-            with ThreadPoolExecutor(max_workers=min(16, total)) as executor:
+            with ThreadPoolExecutor(max_workers=total) as executor:
                 futures = [executor.submit(upgrade_one, pkg) for pkg in upgradable]
                 for f in as_completed(futures):
                     pass
