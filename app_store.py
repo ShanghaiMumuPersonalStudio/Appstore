@@ -710,9 +710,12 @@ class WingetManager:
         return WingetManager._parse_table(out)
 
     @staticmethod
-    def search_all():
-        """获取 winget 源中所有可用软件包（最多 1000 个）"""
-        out, err, rc = WingetManager.run_winget(['search', '--source', 'winget', '-n', '1000'], timeout=180)
+    def search_all(limit=1000):
+        # Winget 1.30 需要显式空查询才能列出全部软件
+        args = ['search', '--query', '', '--source', 'winget']
+        if limit is not None:
+            args.extend(['-n', str(limit)])
+        out, err, rc = WingetManager.run_winget(args, timeout=180)
         if rc not in (0, 1) or not out.strip():
             return []
         return WingetManager._parse_table(out)
@@ -919,17 +922,398 @@ class WingetManager:
             return -1
 
     @staticmethod
-    def install(pkg_id, callback=None):
+    def install(pkg_id, callback=None, console=False):
         cmd = ['winget', 'install', '--exact', pkg_id, '--accept-source-agreements', '--accept-package-agreements']
+        if console:
+            cmd.append('--disable-interactivity')
+            return WingetManager._run_streaming(cmd, callback=callback)
         return WingetManager._run_window(cmd, callback)
 
     @staticmethod
-    def upgrade_stream(pkg_id, callback=None):
-        """流式升级单个软件包（隐藏窗口，输出通过 callback 回传）"""
+    def upgrade_stream(pkg_id, callback=None, version=None):
         cmd = ['winget', 'upgrade', '--exact', pkg_id,
                '--accept-source-agreements', '--accept-package-agreements',
                '--disable-interactivity']
+        if version:
+            cmd.extend(['--version', version])
         return WingetManager._run_streaming(cmd, callback=callback)
+
+    @staticmethod
+    def uninstall(pkg_id, callback=None):
+        cmd = ['winget', 'uninstall', '--exact', pkg_id,
+               '--accept-source-agreements', '--disable-interactivity']
+        return WingetManager._run_streaming(cmd, callback=callback)
+
+
+CLI_ACTIONS = {
+    '--help': 'help', '-h': 'help',
+    '--search': 'search', '-s': 'search',
+    '--install': 'install', '-i': 'install',
+    '--custom': 'custom', '-c': 'custom',
+    '--resource': 'resource',
+    '--upgrade': 'upgrade', '-u': 'upgrade',
+    '--uninstall': 'uninstall', '-ui': 'uninstall',
+    '--custom-del': 'custom-del', '-cd': 'custom-del',
+    '--upgrade-all': 'upgrade-all',
+    '--update': 'update',
+}
+# 并发升级时保护控制台日志写入
+CLI_PRINT_LOCK = threading.Lock()
+
+
+def print_cli_help():
+    program = os.path.basename(sys.argv[0]) or 'ShopApp'
+    print(f"SHMMPS 应用商店控制台\n\n用法: {program} <选项> [参数]\n")
+    print("软件搜索:")
+    print("  -s,  --search [关键词]           通过 Winget 搜索；不带关键词时展示全部软件\n")
+    print("安装与卸载:")
+    print("  -i,  --install <软件名> [链接]   通过 Winget 安装；提供链接时按自定义软件安装并注册")
+    print("  -ui, --uninstall <软件名>        通过 Winget 或本地卸载信息卸载指定软件\n")
+    print("升级与更新:")
+    print("  -u,  --upgrade <软件名> [版本]   通过 Winget 或自定义软件信息升级指定软件")
+    print("       --upgrade-all               并发执行全部 Winget 升级，不限制线程数")
+    print("       --update                    检查 AppStore 自身更新\n")
+    print("自定义软件:")
+    print("  -c,  --custom <软件名> <链接>    新增或更新自定义软件")
+    print("  -cd, --custom-del <软件名>       删除指定软件名或 ID 的自定义配置\n")
+    print("权威源:")
+    print("       --resource <链接>           从指定 JSON 链接读取并设置权威源\n")
+    print("通用:")
+    print("  -h,  --help                      显示本帮助信息")
+    print("\n不带任何参数时启动图形界面。")
+
+
+def cli_print(line, replace_last=False):
+    if line and line.strip():
+        with CLI_PRINT_LOCK:
+            print(line.rstrip())
+
+
+def search_winget_cli(keyword=None):
+    keyword = keyword.strip() if keyword else ''
+    if keyword:
+        print(f"正在通过 Winget 搜索: {keyword}")
+        packages = WingetManager.search(keyword)
+    else:
+        print("正在通过 Winget 获取全部软件包...")
+        packages = WingetManager.search_all(limit=None)
+
+    if not packages:
+        print(f"未找到匹配 {keyword} 的软件包" if keyword else "未找到 Winget 软件包")
+        return 0
+
+    keys = ['name', 'id', 'version', 'available', 'source']
+    headers = ['名称', 'ID', '版本', '匹配', '源']
+    rows = [[str(pkg.get(key) or '') for key in keys] for pkg in packages]
+    widths = [max(WingetManager._disp_width(row[index]) for row in [headers] + rows)
+              for index in range(len(keys))]
+
+    def format_row(row):
+        cells = []
+        for value, width in zip(row, widths):
+            cells.append(value + ' ' * max(0, width - WingetManager._disp_width(value)))
+        return '  '.join(cells).rstrip()
+
+    print(format_row(headers))
+    print(format_row(['-' * width for width in widths]))
+    for row in rows:
+        print(format_row(row))
+    print(f"\n共 {len(packages)} 个软件包")
+    return 0
+
+
+def validate_http_url(url):
+    parsed = urlparse(url)
+    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+        raise ValueError("链接必须是有效的 HTTP/HTTPS 地址")
+
+
+def find_custom_software(name):
+    key = name.strip().casefold()
+    for software in CUSTOM_SOFTWARE:
+        if key in (str(software.get('id', '')).casefold(),
+                   str(software.get('name', '')).casefold()):
+            return software
+    return None
+
+
+def set_custom_software(name, url):
+    global SOFTWARE_CATALOG
+    name = name.strip()
+    if not name:
+        raise ValueError("软件名不能为空")
+    validate_http_url(url)
+
+    existing = find_custom_software(name)
+    software = existing.copy() if existing else {}
+    software.update({
+        'id': existing.get('id') if existing else name,
+        'name': name,
+        'category': software.get('category', '其他工具'),
+        'url': url,
+        'website': software.get('website', ''),
+        'version': software.get('version', 'latest'),
+        'check_version_method': 'fixed_url',
+    })
+    if existing:
+        CUSTOM_SOFTWARE[CUSTOM_SOFTWARE.index(existing)] = software
+    else:
+        CUSTOM_SOFTWARE.append(software)
+    if not save_custom_software_list(CUSTOM_SOFTWARE):
+        raise RuntimeError("保存自定义软件配置失败")
+    SOFTWARE_CATALOG = rebuild_catalog()
+    print(f"已{'更新' if existing else '注册'}自定义软件: {name} ({software['id']})")
+    return software
+
+
+def delete_custom_software(name):
+    global SOFTWARE_CATALOG
+    software = find_custom_software(name)
+    if not software:
+        print(f"未找到自定义软件: {name}")
+        return 1
+    CUSTOM_SOFTWARE.remove(software)
+    if not save_custom_software_list(CUSTOM_SOFTWARE):
+        raise RuntimeError("保存自定义软件配置失败")
+    SOFTWARE_CATALOG = rebuild_catalog()
+    print(f"已删除自定义软件配置: {software.get('name', name)} ({software.get('id', '')})")
+    return 0
+
+
+def set_authoritative_source(url):
+    global SOFTWARE_CATALOG
+    validate_http_url(url)
+    response = requests.get(url, timeout=30, verify=False)
+    response.raise_for_status()
+    data = response.json()
+    sources = data.get('sources') if isinstance(data, dict) and 'sources' in data else data
+    if not isinstance(sources, dict):
+        raise ValueError("权威源 JSON 必须是对象，或包含 sources 对象")
+
+    normalized = {}
+    for source_id, source in sources.items():
+        if not isinstance(source, dict):
+            raise ValueError(f"权威源 {source_id} 的配置必须是对象")
+        item = source.copy()
+        item.setdefault('id', source_id)
+        item.setdefault('name', source_id)
+        normalized[str(source_id)] = item
+
+    AUTHORITATIVE_SOURCES.clear()
+    AUTHORITATIVE_SOURCES.update(normalized)
+    if not save_authoritative_sources(AUTHORITATIVE_SOURCES):
+        raise RuntimeError("保存权威源配置失败")
+    SOFTWARE_CATALOG = rebuild_catalog()
+    print(f"已设置权威源: {url}，共 {len(normalized)} 项")
+    return 0
+
+
+def download_and_install(name, url):
+    validate_http_url(url)
+    print(f"正在下载 {name}: {url}")
+    file_path = None
+    try:
+        session = VersionDetector.get_session()
+        response = session.get(url, stream=True, timeout=600, verify=False)
+        response.raise_for_status()
+
+        filename = os.path.basename(urlparse(url).path)
+        filename = re.sub(r'[<>:"/\\|?*]+', '_', filename).strip()
+        if not filename:
+            filename = re.sub(r'[<>:"/\\|?*]+', '_', name).strip() or 'custom_software'
+        if not os.path.splitext(filename)[1]:
+            filename += '.exe'
+        file_path = os.path.join(DOWNLOAD_DIR, filename)
+
+        try:
+            total_size = int(response.headers.get('content-length', 0))
+        except (TypeError, ValueError):
+            total_size = 0
+        downloaded = 0
+        last_progress = -1
+        with open(file_path, 'wb') as f:
+            for chunk in response.iter_content(chunk_size=8192):
+                if not chunk:
+                    continue
+                f.write(chunk)
+                downloaded += len(chunk)
+                if total_size > 0:
+                    progress = int(downloaded / total_size * 100)
+                    if progress != last_progress:
+                        print(f"\r下载进度: {progress}%", end='', flush=True)
+                        last_progress = progress
+        if total_size > 0:
+            print()
+
+        print(f"下载完成，正在启动安装程序: {file_path}")
+        rc = subprocess.Popen(file_path, shell=True).wait()
+        if rc == 0:
+            print(f"{name} 安装完成")
+        else:
+            print(f"{name} 安装程序返回码: {rc}")
+        return rc
+    except Exception:
+        if file_path and os.path.exists(file_path):
+            os.remove(file_path)
+        raise
+
+
+def upgrade_all_winget_cli():
+    packages = WingetManager.list_upgradable()
+    if not packages:
+        print("没有可升级的 Winget 软件包")
+        return 0
+
+    total = len(packages)
+    print(f"共 {total} 个软件包可升级，开始并发升级（不限制线程数）")
+
+    def upgrade_one(pkg):
+        name = pkg.get('name') or pkg['id']
+
+        def callback(line, replace_last=False):
+            if line and line.strip():
+                cli_print(f"[{name}] {line.rstrip()}")
+
+        try:
+            rc = WingetManager.upgrade_stream(pkg['id'], callback=callback)
+        except Exception as e:
+            cli_print(f"[{name}] 升级异常: {e}")
+            rc = -1
+        return name, rc
+
+    failed = 0
+    with ThreadPoolExecutor(max_workers=total) as executor:
+        futures = [executor.submit(upgrade_one, pkg) for pkg in packages]
+        for future in as_completed(futures):
+            name, rc = future.result()
+            if rc == 0:
+                cli_print(f"✓ {name} 升级成功")
+            else:
+                failed += 1
+                cli_print(f"✗ {name} 升级失败 (返回码={rc})")
+
+    print(f"全部升级完成: 成功 {total - failed} 个，失败 {failed} 个")
+    return 1 if failed else 0
+
+
+def uninstall_from_registry(name, custom=None):
+    candidates = {name.strip().casefold()}
+    if custom:
+        candidates.add(str(custom.get('name', '')).casefold())
+        candidates.add(str(custom.get('id', '')).casefold())
+    for app_name, info in InstalledAppScanner.scan_registry().items():
+        if app_name.casefold() not in candidates:
+            continue
+        uninstall_command = info.get('uninstall_string', '')
+        if not uninstall_command:
+            print(f"未找到 {app_name} 的卸载命令")
+            return 1
+        print(f"正在卸载 {app_name}...")
+        return subprocess.Popen(uninstall_command.replace('/I', '/X'), shell=True).wait()
+    return None
+
+
+def uninstall_software_cli(name):
+    custom = find_custom_software(name)
+    if custom:
+        rc = uninstall_from_registry(name, custom)
+        if rc is not None:
+            if rc == 0:
+                print(f"{custom.get('name', name)} 卸载成功")
+            else:
+                print(f"{custom.get('name', name)} 卸载失败 (返回码={rc})")
+            return rc
+        print("未找到本地卸载信息，尝试通过 Winget 卸载")
+
+    rc = WingetManager.uninstall(name, callback=cli_print)
+    if rc != 0:
+        fallback_rc = uninstall_from_registry(name)
+        if fallback_rc is not None:
+            rc = fallback_rc
+    if rc == 0:
+        print(f"{name} 卸载成功")
+    else:
+        print(f"{name} 卸载失败 (返回码={rc})")
+    return rc
+
+
+def check_app_update_cli():
+    api_url = "https://api.github.com/repos/ShanghaiMumuPersonalStudio/Appstore/releases/latest"
+    response = requests.get(api_url, timeout=15, verify=False)
+    response.raise_for_status()
+    data = response.json()
+    latest = data.get('tag_name', '').lstrip('v').strip()
+    if not latest:
+        raise ValueError("更新源未返回有效版本号")
+    current = "4.0"
+    release_url = data.get('html_url') or "https://github.com/ShanghaiMumuPersonalStudio/Appstore/releases"
+    print(f"当前版本: v{current}\n最新版本: v{latest}")
+    if compare_versions(current, latest) < 0:
+        print(f"发现新版本，下载地址: {release_url}")
+    else:
+        print("当前已是最新版本")
+    return 0
+
+
+def run_cli(argv):
+    action = CLI_ACTIONS.get(argv[0].lower())
+    if not action:
+        print(f"未知选项: {argv[0]}\n请使用 --help 或 -h 查看帮助", file=sys.stderr)
+        return 2
+    if action == 'help':
+        print_cli_help()
+        return 0
+
+    args = argv[1:]
+    argument_counts = {
+        'install': (1, 2), 'custom': (2, 2), 'resource': (1, 1),
+        'upgrade': (1, 2), 'uninstall': (1, 1), 'custom-del': (1, 1),
+        'upgrade-all': (0, 0), 'update': (0, 0), 'search': (0, 1),
+    }
+    minimum, maximum = argument_counts[action]
+    if not minimum <= len(args) <= maximum:
+        print(f"{argv[0]} 的参数数量不正确\n请使用 --help 或 -h 查看帮助", file=sys.stderr)
+        return 2
+
+    try:
+        if action == 'search':
+            return search_winget_cli(args[0] if args else None)
+        if action == 'install':
+            if len(args) == 2:
+                set_custom_software(args[0], args[1])
+                return download_and_install(args[0], args[1])
+            print(f"正在通过 Winget 安装 {args[0]}...")
+            rc = WingetManager.install(args[0], callback=cli_print, console=True)
+            print(f"{args[0]} 安装{'成功' if rc == 0 else '失败'} (返回码={rc})")
+            return rc
+        if action == 'custom':
+            set_custom_software(args[0], args[1])
+            return 0
+        if action == 'resource':
+            return set_authoritative_source(args[0])
+        if action == 'upgrade':
+            custom = find_custom_software(args[0])
+            if custom:
+                if len(args) == 2:
+                    print(f"目标版本: {args[1]}；自定义软件将使用已配置的下载链接")
+                return download_and_install(custom.get('name', args[0]), custom.get('url', ''))
+            print(f"正在通过 Winget 升级 {args[0]}...")
+            version = args[1] if len(args) == 2 else None
+            rc = WingetManager.upgrade_stream(args[0], callback=cli_print, version=version)
+            print(f"{args[0]} 升级{'成功' if rc == 0 else '失败'} (返回码={rc})")
+            return rc
+        if action == 'uninstall':
+            return uninstall_software_cli(args[0])
+        if action == 'custom-del':
+            return delete_custom_software(args[0])
+        if action == 'upgrade-all':
+            return upgrade_all_winget_cli()
+        if action == 'update':
+            return check_app_update_cli()
+    except Exception as e:
+        print(f"操作失败: {e}", file=sys.stderr)
+        return 1
+    return 2
 
 
 class DownloadTask:
@@ -1091,7 +1475,7 @@ class SmartAppStoreApp:
                 if resp.status_code == 200:
                     data = resp.json()
                     latest = data.get('tag_name', '').lstrip('v')
-                    current = "3.0"
+                    current = "4.0"
                     if latest and latest > current:
                         self.root.after(0, lambda: messagebox.showinfo(
                             "发现新版本",
@@ -1947,7 +2331,7 @@ class SmartAppStoreApp:
         info_text = """上海木木个人工作室
 Shanghai Mumu Personal Studio
 
-SHMMPS应用商店 v3.0
+SHMMPS应用商店 v4.0
 聚合 30 万+ 款软件
 覆盖 30 个分类
 
@@ -2775,11 +3159,27 @@ SHMMPS应用商店 v3.0
         self.refresh_software_list()
 
 
+def attach_parent_console():
+    """让 windowed 打包程序复用父控制台。"""
+    if os.name != 'nt':
+        return
+    try:
+        if ctypes.windll.kernel32.AttachConsole(0xFFFFFFFF):
+            sys.stdout = open('CONOUT$', 'w', errors='replace', buffering=1)
+            sys.stderr = open('CONOUT$', 'w', errors='replace', buffering=1)
+    except (OSError, AttributeError):
+        pass
+
+
 def main():
+    if len(sys.argv) > 1:
+        if getattr(sys, 'frozen', False):
+            attach_parent_console()
+        return run_cli(sys.argv[1:])
     root = ctk.CTk()
     app = SmartAppStoreApp(root)
     root.mainloop()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
