@@ -22,7 +22,6 @@ from ctypes import wintypes
 ctk.set_appearance_mode("Light")
 ctk.set_default_color_theme("blue")
 
-# 配置路径
 if getattr(sys, 'frozen', False):
     BASE_DIR = os.path.dirname(sys.executable)
 else:
@@ -37,9 +36,6 @@ AUTHORITATIVE_SOURCES_FILE = os.path.join(BASE_DIR, 'authoritative_sources.json'
 os.makedirs(CACHE_DIR, exist_ok=True)
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
-# ==========================================
-# 配置加载与保存
-# ==========================================
 def load_config():
     defaults = {
         'auto_start': False,
@@ -61,7 +57,6 @@ def save_config(cfg):
 
 
 def set_auto_start(enabled):
-    """设置开机自启注册表项"""
     key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
     app_name = "SHMMPSAppStore"
     exe_path = sys.executable if getattr(sys, 'frozen', False) else os.path.abspath(__file__)
@@ -92,19 +87,13 @@ def is_auto_start_enabled():
 
 
 def compare_versions(installed_ver, catalog_ver):
-    """
-    比较两个版本号。
-    返回:  1 如果 installed > catalog (不需要更新)
-           0 如果 installed == catalog (不需要更新)
-          -1 如果 installed < catalog (需要更新)
-    """
+    """比较版本号，installed 大于、等于、小于 catalog 时分别返回 1、0、-1。"""
     def parse(v):
         parts = re.findall(r'\d+', str(v))
         return [int(x) for x in parts]
 
     a = parse(installed_ver)
     b = parse(catalog_ver)
-    # 补齐到相同长度
     while len(a) < len(b):
         a.append(0)
     while len(b) < len(a):
@@ -116,52 +105,34 @@ def compare_versions(installed_ver, catalog_ver):
             return -1
     return 0
 
-# 配置requests忽略SSL警告
 requests.packages.urllib3.disable_warnings(requests.packages.urllib3.exceptions.InsecureRequestWarning)
 
 
-# ==========================================
-# JSON 文件加载函数
-# ==========================================
 def get_resource_path(filename):
-    """
-    获取资源文件的完整路径。
-    优先级：
-    1. exe 同级目录（用户可修改的位置）
-    2. PyInstaller 临时目录 _MEIPASS
-    3. PyInstaller 的 _internal 子目录
-    4. 脚本所在目录
-    """
-    # 候选路径列表
+    """优先使用 exe/脚本目录，再查找 PyInstaller 的 _MEIPASS 和 _internal。"""
     candidates = []
     
-    # 1. exe 或脚本目录（用户可修改的位置）
     candidates.append(os.path.join(BASE_DIR, filename))
     
-    # 2. 如果是打包环境，检查 _MEIPASS 临时目录
     if getattr(sys, 'frozen', False):
         meipass = getattr(sys, '_MEIPASS', None)
         if meipass:
             candidates.append(os.path.join(meipass, filename))
-            # 3. 检查 _internal 子目录（PyInstaller 有时会把文件放在这里）
             candidates.append(os.path.join(meipass, '_internal', filename))
     
-    # 4. 脚本目录（开发模式）
     if not getattr(sys, 'frozen', False):
         script_dir = os.path.dirname(os.path.abspath(__file__))
         candidates.append(os.path.join(script_dir, filename))
     
-    # 遍历候选路径，返回第一个存在的
     for path in candidates:
         if os.path.exists(path):
             return path
     
-    # 如果都不存在，返回 exe/脚本目录下的路径（作为默认位置，保存时会用到）
+    # 未找到时返回首选路径，供后续保存使用
     return candidates[0]
 
 
 def load_authoritative_sources():
-    """从 JSON 文件加载权威源"""
     file_path = get_resource_path('authoritative_sources.json')
     if os.path.exists(file_path):
         try:
@@ -177,7 +148,6 @@ def load_authoritative_sources():
 
 
 def load_custom_software_list():
-    """从 JSON 文件加载自定义软件列表"""
     file_path = get_resource_path('custom_software.json')
     if os.path.exists(file_path):
         try:
@@ -194,7 +164,6 @@ def load_custom_software_list():
 
 
 def save_authoritative_sources(sources):
-    """保存权威源到 JSON 文件（始终保存到 exe/脚本目录）"""
     try:
         data = {
             "_comment": "权威源配置 - 用于获取软件最新版本信息",
@@ -211,7 +180,6 @@ def save_authoritative_sources(sources):
 
 
 def save_custom_software_list(software_list):
-    """保存自定义软件列表到 JSON 文件（始终保存到 exe/脚本目录）"""
     try:
         data = {
             "_comment": "自定义软件列表 - 用于添加权威源中找不到的软件",
@@ -228,7 +196,6 @@ def save_custom_software_list(software_list):
 
 
 def rebuild_catalog():
-    """从权威源 + 自定义软件动态重建软件目录"""
     catalog = []
     catalog_ids = set()
     for sid, source in AUTHORITATIVE_SOURCES.items():
@@ -259,9 +226,6 @@ def rebuild_catalog():
     return catalog
 
 
-# ==========================================
-# 加载初始数据
-# ==========================================
 AUTHORITATIVE_SOURCES = load_authoritative_sources()
 CUSTOM_SOFTWARE = load_custom_software_list()
 
@@ -272,20 +236,12 @@ save_authoritative_sources(AUTHORITATIVE_SOURCES)
 CUSTOM_SOFTWARE.clear()
 save_custom_software_list(CUSTOM_SOFTWARE)
 
-# ==========================================
-# 软件目录（从权威源 + 自定义软件动态重建）
-# ==========================================
 SOFTWARE_CATALOG = rebuild_catalog()
 
 
-# ==========================================
-# 版本信息获取 - 参考Geek Uninstaller
-# ==========================================
 class VersionInfo:
-    """获取文件版本信息的Windows API封装"""
     @staticmethod
     def get_file_version(file_path):
-        """获取EXE/DLL文件的版本信息"""
         try:
             if not os.path.exists(file_path):
                 return None
@@ -344,25 +300,18 @@ class VersionInfo:
 
 
 class InstalledAppScanner:
-    """参考Geek Uninstaller的应用扫描器"""
     
     @staticmethod
     def scan_registry():
-        """扫描所有可能的注册表位置"""
         installed_apps = {}
         
-        # 所有需要扫描的注册表路径
         reg_paths = [
-            # 系统级安装
             (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
             (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
-            # 用户级安装
             (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
             (winreg.HKEY_CURRENT_USER, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
-            # Windows Installer产品
             (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\Installer\Products"),
             (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Classes\Installer\Features"),
-            # Windows Store应用
             (winreg.HKEY_CURRENT_USER, r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"),
         ]
         
@@ -374,7 +323,6 @@ class InstalledAppScanner:
     
     @staticmethod
     def scan_registry_path(hkey, path):
-        """扫描单个注册表路径"""
         apps = {}
         try:
             with winreg.OpenKey(hkey, path) as key:
@@ -402,7 +350,6 @@ class InstalledAppScanner:
     
     @staticmethod
     def read_app_info(subkey, subkey_name):
-        """从注册表项读取应用信息"""
         try:
             name = None
             version = None
@@ -410,7 +357,6 @@ class InstalledAppScanner:
             display_icon = None
             uninstall_string = None
             
-            # 尝试读取多个可能的键名
             value_names = []
             try:
                 i = 0
@@ -421,7 +367,6 @@ class InstalledAppScanner:
             except WindowsError:
                 pass
             
-            # 读取应用名称 - 多个可能的键
             name_keys = ['DisplayName', 'ProductName', 'ApplicationName']
             for key in name_keys:
                 if key in value_names:
@@ -435,7 +380,6 @@ class InstalledAppScanner:
             if not name:
                 return None
             
-            # 读取版本信息 - 多个可能的键
             version_keys = ['DisplayVersion', 'ProductVersion', 'Version', 'AppVersion']
             for key in version_keys:
                 if key in value_names:
@@ -446,7 +390,6 @@ class InstalledAppScanner:
                     except:
                         pass
             
-            # 读取安装位置
             location_keys = ['InstallLocation', 'InstallDir', 'InstallPath']
             for key in location_keys:
                 if key in value_names:
@@ -457,7 +400,6 @@ class InstalledAppScanner:
                     except:
                         pass
             
-            # 读取图标路径
             icon_keys = ['DisplayIcon', 'ApplicationIcon']
             for key in icon_keys:
                 if key in value_names:
@@ -468,7 +410,6 @@ class InstalledAppScanner:
                     except:
                         pass
             
-            # 读取卸载字符串
             uninstall_keys = ['UninstallString', 'QuietUninstallString']
             for key in uninstall_keys:
                 if key in value_names:
@@ -479,7 +420,7 @@ class InstalledAppScanner:
                     except:
                         pass
             
-            # 如果版本没有获取到，尝试从文件读取
+            # 注册表无版本时回退到文件版本
             if not version:
                 version = InstalledAppScanner.get_version_from_files(install_location, display_icon, uninstall_string)
             
@@ -497,10 +438,8 @@ class InstalledAppScanner:
     
     @staticmethod
     def get_version_from_files(install_location, display_icon, uninstall_string):
-        """从EXE文件读取版本信息"""
         paths_to_check = []
         
-        # 从安装位置查找EXE文件
         if install_location and os.path.exists(install_location):
             try:
                 for root, dirs, files in os.walk(install_location):
@@ -514,22 +453,18 @@ class InstalledAppScanner:
             except Exception as e:
                 print(f"扫描安装目录失败: {e}")
         
-        # 从图标路径获取
         if display_icon:
             icon_path = display_icon.split(',')[0].strip('"').strip()
             if icon_path.endswith('.exe'):
                 paths_to_check.append(icon_path)
         
-        # 从卸载字符串获取
         if uninstall_string:
-            # 尝试从卸载字符串中提取EXE路径
             parts = uninstall_string.split()
             for part in parts:
                 part = part.strip('"')
                 if part.endswith('.exe') and os.path.exists(part):
                     paths_to_check.append(part)
         
-        # 尝试获取第一个能获取到的版本
         for path in paths_to_check[:5]:
             try:
                 version = VersionInfo.get_file_version(path)
@@ -541,9 +476,6 @@ class InstalledAppScanner:
         return None
 
 
-# ==========================================
-# 权威版本检测器
-# ==========================================
 class VersionDetector:
     @staticmethod
     def get_session():
@@ -555,7 +487,6 @@ class VersionDetector:
 
     @staticmethod
     def detect_from_github(owner, repo):
-        """从GitHub Releases获取最新版本"""
         try:
             session = VersionDetector.get_session()
             api_url = f"https://api.github.com/repos/{owner}/{repo}/releases/latest"
@@ -582,7 +513,6 @@ class VersionDetector:
 
     @staticmethod
     def detect_from_google_chrome():
-        """从Google Omaha API获取Chrome版本"""
         try:
             session = VersionDetector.get_session()
             response = session.get("https://omahaproxy.appspot.com/all.json", timeout=25, verify=False)
@@ -603,7 +533,6 @@ class VersionDetector:
 
     @staticmethod
     def detect_from_mozilla_firefox():
-        """从Mozilla Product Details API获取Firefox版本"""
         try:
             session = VersionDetector.get_session()
             response = session.get("https://product-details.mozilla.org/1.0/firefox_versions.json", timeout=25, verify=False)
@@ -621,7 +550,6 @@ class VersionDetector:
 
     @staticmethod
     def detect_from_software(software_id):
-        """根据软件类型选择正确的检测方式"""
         software_info = None
         for s in SOFTWARE_CATALOG:
             if s['id'] == software_id:
@@ -634,7 +562,6 @@ class VersionDetector:
         source = software_info.get('source')
         
         if source == 'custom':
-            # 自定义软件直接从CUSTOM_SOFTWARE列表获取
             for custom_sft in CUSTOM_SOFTWARE:
                 if custom_sft.get('id') == software_id:
                     return {
@@ -654,7 +581,6 @@ class VersionDetector:
                         return VersionDetector.detect_from_github(sft['owner'], sft['repo'])
             return None
         
-        # 其他源返回未知版本
         return {
             "version": "最新版",
             "download_url": AUTHORITATIVE_SOURCES.get(software_id, {}).get('download_url', '')
@@ -664,17 +590,12 @@ class VersionDetector:
 class WingetManager:
     @staticmethod
     def _decode(data):
-        """
-        解码 winget 输出的字节流。
-        winget 在 Windows 10/11 上输出 UTF-8 编码。
-        直接使用 UTF-8 解码。
-        """
         if not data:
             return ''
         try:
             return data.decode('utf-8', errors='replace')
         except Exception:
-            # 回退到 GBK（某些旧版本）
+            # 旧版 winget 可能使用 GBK
             try:
                 return data.decode('gbk', errors='replace')
             except Exception:
@@ -683,7 +604,7 @@ class WingetManager:
     @staticmethod
     def run_winget(args, timeout=120):
         import tempfile
-        # winget 在 stdout 被 pipe 时会挂起，用临时文件避免
+        # winget 的 stdout 管道可能挂起，改用临时文件捕获输出
         f = tempfile.NamedTemporaryFile(mode='w+', suffix='.txt', delete=False)
         f.close()
         fname = f.name
@@ -692,7 +613,6 @@ class WingetManager:
         full_cmd = f'{cmd_str} > "{fname}" 2>&1'
         try:
             rc = subprocess.call(full_cmd, shell=True, timeout=timeout)
-            # 以字节方式读取，交给 _decode 智能检测编码（优先检测 UTF-8）
             with open(fname, 'rb') as fh:
                 raw_bytes = fh.read()
             out = WingetManager._decode(raw_bytes)
@@ -709,13 +629,12 @@ class WingetManager:
 
     @staticmethod
     def _disp_width(text):
-        """计算字符串在控制台的显示宽度（中日韩等宽字符占 2 列）"""
+        """按控制台显示列计算宽度，东亚全角字符占两列。"""
         import unicodedata
         return sum(2 if unicodedata.east_asian_width(ch) in ('W', 'F') else 1 for ch in text)
 
     @staticmethod
     def _find_disp_index(text, sub):
-        """返回子串 sub 在 text 中的起始显示列，未找到返回 -1"""
         idx = text.find(sub)
         if idx < 0:
             return -1
@@ -723,7 +642,6 @@ class WingetManager:
 
     @staticmethod
     def _slice_disp(text, start, end):
-        """按显示列区间 [start, end) 截取文本"""
         import unicodedata
         buf = []
         pos = 0
@@ -738,12 +656,8 @@ class WingetManager:
 
     @staticmethod
     def _parse_table(out):
-        """
-        解析 winget 的固定宽度表格输出。
-        各列表格内容可能占满列宽（列间只剩 1 个空格），因此不能按
-        连续空格切分，改为根据表头各列的起始显示列做定宽切片。
-        """
-        # 列名（中文 / 英文），search 结果的“匹配”列按可用版本处理
+        """winget 各列可能占满宽度，须按表头显示列切片，不能按空格拆分。"""
+        # search 的“匹配”列映射为可用版本
         columns = [
             ('name', ('名称', 'Name')),
             ('id', ('ID', 'Id')),
@@ -756,7 +670,6 @@ class WingetManager:
         keys = []
         for line in out.splitlines():
             if starts is None:
-                # 定位表头各列起点
                 found = {}
                 for key, names in columns:
                     for n in names:
@@ -766,7 +679,6 @@ class WingetManager:
                             break
                 if 'name' in found and 'id' in found:
                     starts = found
-                    # 只保留表头中存在的列，并按起始列排序
                     keys = sorted(starts.keys(), key=lambda k: starts[k])
                 continue
 
@@ -781,7 +693,7 @@ class WingetManager:
                 row[key] = WingetManager._slice_disp(line, start, end)
 
             pkg_id = row.get('id', '')
-            # ID 只允许字母数字和 . - _ +，可过滤掉汇总提示行（如“3 升级可用。”）
+            # 限定 ID 字符集，过滤汇总等非软件行
             if not pkg_id or not re.match(r'^[A-Za-z0-9._+\-]+$', pkg_id):
                 continue
             source = row.get('source', '') or 'winget'
@@ -820,7 +732,6 @@ class WingetManager:
 
     @staticmethod
     def list_upgradable():
-        """获取可升级的软件包列表"""
         out, err, rc = WingetManager.run_winget(['upgrade'], timeout=120)
         if not out.strip():
             return []
@@ -828,42 +739,30 @@ class WingetManager:
 
     @staticmethod
     def _is_progress_line(text):
-        """
-        判断一行是否为 winget 的进度信息行（应该替换上一行显示）。
-
-        winget 实际输出格式分析：
-        - "(1/4) 已找到 MarkText [MarkText.MarkText] 版本 0.19.1" - 进度行
-        - "正在下载 https://..." - 下载行
-        - "已成功验证安装程序哈希" - 验证行
-        - "正在提取存档..." - 提取行
-        - "████████  1.29 MB / 5.00 GB" - 进度条（如果有）
-        """
+        """识别 winget 进度行，供日志替换上一行。"""
         if not text:
             return False
         import re
 
-        # 先去除 ANSI 转义序列（winget 输出可能包含颜色代码）
+        # 清理 ANSI 颜色码和回车符后再识别进度行
         ansi_pattern = re.compile(r'\x1B\[[0-9;]*[a-zA-Z]')
         clean_text = ansi_pattern.sub('', text)
 
-        # 去除可能的回车符 \r
         clean_text = clean_text.replace('\r', '')
 
         stripped = clean_text.strip()
         if not stripped:
             return False
 
-        # 排除错误信息行（这些行应该完整显示，不应该被替换）
+        # 错误行需完整保留，不能按进度行替换
         error_keywords = ['错误', 'error', 'failed', 'cannot', '无法', '拒绝', '异常']
         for kw in error_keywords:
             if kw.lower() in stripped.lower():
                 return False
 
-        # 1) 包含 "(N/M)" 格式的进度指示（如 "(1/4) 已找到"）
         if re.search(r'\(\d+/\d+\)', stripped):
             return True
 
-        # 2) 中文进度关键词
         progress_keywords = [
             '正在下载', '正在提取', '正在验证', '正在安装', '正在启动',
             '已成功验证', '已成功提取', '已成功安装',
@@ -874,55 +773,41 @@ class WingetManager:
             if kw in stripped:
                 return True
 
-        # 3) 纯旋转字符行（整行只有 \\ / | - 空格）
         if all(c in '\\/|- ' for c in stripped):
             return True
 
-        # 4) Unicode 方块进度条字符（连续出现）
         if re.search(r'[░▒▓█▄▀■]{2,}', stripped):
             return True
 
-        # 5) 字节进度格式（如 "1.29 MB / 5.00 GB"）
         if re.search(r'\d+[.,]?\d*\s*[KMGT]?B\s*/\s*\d+[.,]?\d*\s*[KMGT]?B', stripped, re.IGNORECASE):
             return True
 
-        # 6) 下载速度（如 "1.5 MB/s"）
         if re.search(r'\d+[.,]?\d*\s*[KMGT]?B\s*/\s*s', stripped, re.IGNORECASE):
             return True
 
-        # 7) 百分比进度（如 "50%" 或 "100%"）
         if re.search(r'\d+\s*%', stripped):
-            # 只在没有其他明确非进度内容时匹配
             return True
 
         return False
 
     @staticmethod
     def _run_streaming(cmd, callback=None):
-        """
-        流式运行 winget 命令，实时显示输出到日志面板。
-        - 同时捕获 stdout 和 stderr，原样输出
-        - \r\n：Windows 标准换行，新行追加
-        - 单独 \r：替换上一行（进度条更新）
-        - 单独 \n：新的一行
-        - 隐藏 winget 控制台窗口
-        """
+        """并行读取 stdout/stderr，按 CRLF、CR、LF 处理 winget 日志与进度行。"""
         try:
             import os
             import threading
 
             is_windows = os.name == 'nt'
 
-            # 配置：隐藏窗口
+            # 隐藏 winget 控制台窗口
             startupinfo = None
             creationflags = 0
             if is_windows:
                 startupinfo = subprocess.STARTUPINFO()
                 startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                startupinfo.wShowWindow = 0  # SW_HIDE
-                creationflags = 0x08000000  # CREATE_NO_WINDOW
+                startupinfo.wShowWindow = 0
+                creationflags = 0x08000000
 
-            # 启动进程：stdout 和 stderr 分别捕获
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -933,53 +818,48 @@ class WingetManager:
                 creationflags=creationflags,
             )
 
-            # 行缓冲区（跨 stdout/stderr 共享，因为 winget 可能混合输出）
+            # stdout/stderr 共享行缓冲，避免混合输出错位
             line_buffer = bytearray()
-            # 线程锁：保护行缓冲区和 callback 调用
+            # 锁保护跨线程共享的行缓冲和回调
             line_lock = threading.Lock()
             last_was_cr = False
 
             def process_output(raw_bytes):
-                """处理一批字节数据，按 \r/\n 切分后调用 callback 显示。"""
                 nonlocal last_was_cr
                 i = 0
                 while i < len(raw_bytes):
                     b = raw_bytes[i]
 
-                    if b == 0x0D:  # 可能是 \r 或 \r\n
-                        # 检查下一个字节是不是 \n
+                    if b == 0x0D:  # 处理 CR 或 CRLF
                         if i + 1 < len(raw_bytes) and raw_bytes[i + 1] == 0x0A:
-                            # \r\n：Windows 标准换行
+                            # CRLF：追加新行
                             _flush_current_line(False)
                             last_was_cr = False
                             i += 2
                         else:
-                            # 单独 \r：替换上一行（进度条）
+                            # 单独 CR：替换上一行进度
                             _flush_current_line(True)
                             last_was_cr = True
                             i += 1
 
-                    elif b == 0x0A:  # \n
+                    elif b == 0x0A:
                         if last_was_cr and not line_buffer:
-                            # 上一批数据以 \r 结尾，本批开头是 \n（跨批次 \r\n）
+                            # CR 与 LF 可能跨读取批次，避免重复换行
                             last_was_cr = False
                             i += 1
                             continue
-                        # 普通换行
                         _flush_current_line(False)
                         last_was_cr = False
                         i += 1
 
                     else:
-                        # 普通字符
                         line_buffer.append(b)
                         last_was_cr = False
                         i += 1
 
             def _flush_current_line(replace_last):
-                """将当前行缓冲区解码并通过 callback 输出。"""
                 if not line_buffer:
-                    # 空行不触发替换（避免空进度行覆盖正常日志）
+                    # 空进度行不得覆盖已有日志
                     if callback and not replace_last:
                         callback('', replace_last=False)
                     return
@@ -988,8 +868,7 @@ class WingetManager:
                 line_buffer.clear()
 
                 if callback and decoded:
-                    # 如果传入的 replace_last=True（来自 \r），直接使用
-                    # 否则根据内容判断是否为进度行
+                    # CR 已明确请求替换，否则按内容识别进度行
                     if not replace_last:
                         stripped = decoded.strip()
                         if stripped:
@@ -997,7 +876,6 @@ class WingetManager:
                     callback(decoded, replace_last=replace_last)
 
             def read_stream(stream):
-                """从一个管道循环读取数据。"""
                 while True:
                     try:
                         chunk = stream.read(4096)
@@ -1008,18 +886,15 @@ class WingetManager:
                     with line_lock:
                         process_output(chunk)
 
-            # 两个线程分别读 stdout 和 stderr
             t1 = threading.Thread(target=read_stream, args=(proc.stdout,), daemon=True)
             t2 = threading.Thread(target=read_stream, args=(proc.stderr,), daemon=True)
             t1.start()
             t2.start()
 
-            # 等待进程结束和线程完成
             proc.wait()
             t1.join(timeout=3.0)
             t2.join(timeout=3.0)
 
-            # 处理残留的最后一行
             with line_lock:
                 if line_buffer:
                     decoded = WingetManager._decode(bytes(line_buffer))
@@ -1034,10 +909,6 @@ class WingetManager:
 
     @staticmethod
     def _run_window(cmd, callback=None):
-        """
-        在新控制台窗口中直接运行 winget，不做任何管道处理。
-        winget 原生输出图形化进度条和 ANSI 颜色。
-        """
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -1102,7 +973,6 @@ class SmartAppStoreApp:
         self.auto_update_var = tk.BooleanVar(value=self.app_config.get('auto_update_all', False))
         self.setup_ui()
         
-        # 后台扫描注册表 + winget
         def do_scan():
             apps = InstalledAppScanner.scan_registry()
             self.root.after(0, lambda: self.on_scan_complete(apps))
@@ -1149,7 +1019,6 @@ class SmartAppStoreApp:
             0 if not x['name'][0].isalnum() else (1 if x['name'][0].isdigit() else 2),
             x['name'].lower()
         ))
-        # 刷新分类下拉框
         cats = ["全部", "已安装"] + sorted(set([s.get('category', '其他工具') for s in self.software_list]))
         self.category_combo.configure(values=cats)
         self.log(f"已加载 {len(self.winget_packages)} 个 Winget 软件包")
@@ -1163,7 +1032,6 @@ class SmartAppStoreApp:
         self.refresh_installed_software_list()
 
     def load_cached_versions(self):
-        """从缓存加载已检测的版本（按名称排序：特殊字符→数字→字母）"""
         winget_entries = [s for s in self.software_list if s.get('category') == '由Winget提供的软件']
         self.software_list = winget_entries
         for s in SOFTWARE_CATALOG:
@@ -1187,7 +1055,6 @@ class SmartAppStoreApp:
                             s['version_status'] = 'cached'
             except Exception as e:
                 print(f"缓存加载失败: {e}")
-        # 更新分类下拉
         cats = ["全部", "已安装"] + sorted(set([s.get('category', '其他工具') for s in self.software_list]))
         self.category_combo.configure(values=cats)
  
@@ -1199,26 +1066,21 @@ class SmartAppStoreApp:
             }, f, ensure_ascii=False, indent=2)
 
     def find_installed_version(self, software):
-        """智能匹配已安装的版本 - 改进的算法"""
-        # Winget 包直接用 installed 标志和自带版本
         if software.get('installed') and software.get('version'):
             return {'version': software['version']}
         
         display_names = software.get('display_names', [software.get('name')])
         
-        # 精确匹配
         for name in display_names:
             if name in self.installed_apps:
                 return self.installed_apps[name]
         
-        # 模糊匹配1: 软件名包含注册表名
         for reg_name, info in self.installed_apps.items():
             for software_name in display_names:
                 if (software_name.lower() in reg_name.lower()):
                     self.log(f"匹配成功: {software_name} -> {reg_name}")
                     return info
         
-        # 模糊匹配2: 注册表名包含软件名
         for reg_name, info in self.installed_apps.items():
             for software_name in display_names:
                 if (reg_name.lower() in software_name.lower()):
@@ -1228,7 +1090,6 @@ class SmartAppStoreApp:
         return None
 
     def check_app_update(self):
-        """检查GitHub上的新版本"""
         def do_check():
             try:
                 url = "https://api.github.com/repos/ShanghaiMumuPersonalStudio/Appstore/releases/latest"
@@ -1265,7 +1126,6 @@ class SmartAppStoreApp:
         self.root.after(5000, self.auto_update_if_enabled)
 
     def create_authoritative_sources_tab(self, src_frame):
-        """创建权威源管理标签页"""
         top_bar = ctk.CTkFrame(src_frame, fg_color='white', corner_radius=0, height=48)
         top_bar.pack(fill='x')
         top_bar.pack_propagate(False)
@@ -1307,10 +1167,8 @@ class SmartAppStoreApp:
         scroll_v.pack(side='right', fill='y')
         scroll_h.pack(side='bottom', fill='x')
         
-        # 双击编辑
         self.sources_tree.bind('<Double-1>', self.on_source_double_click)
         
-        # 右键菜单
         self.source_menu = tk.Menu(self.root, tearoff=0)
         self.source_menu.add_command(label="编辑", command=self.edit_selected_source)
         self.source_menu.add_command(label="删除", command=self.delete_selected_source)
@@ -1320,7 +1178,6 @@ class SmartAppStoreApp:
         self.refresh_sources_list()
 
     def create_custom_software_tab(self, custom_frame):
-        """创建自定义软件管理标签页"""
         top_bar = ctk.CTkFrame(custom_frame, fg_color='white', corner_radius=0, height=48)
         top_bar.pack(fill='x')
         top_bar.pack_propagate(False)
@@ -1358,10 +1215,8 @@ class SmartAppStoreApp:
         scroll_v.pack(side='right', fill='y')
         scroll_h.pack(side='bottom', fill='x')
         
-        # 双击编辑
         self.custom_tree.bind('<Double-1>', self.on_custom_software_double_click)
         
-        # 右键菜单
         self.custom_menu = tk.Menu(self.root, tearoff=0)
         self.custom_menu.add_command(label="编辑", command=self.edit_selected_custom_software)
         self.custom_menu.add_command(label="删除", command=self.delete_selected_custom_software)
@@ -1370,7 +1225,6 @@ class SmartAppStoreApp:
         self.refresh_custom_software_list()
 
     def refresh_sources_list(self):
-        """刷新权威源列表"""
         for item in self.sources_tree.get_children():
             self.sources_tree.delete(item)
         
@@ -1385,7 +1239,6 @@ class SmartAppStoreApp:
             ))
 
     def refresh_custom_software_list(self):
-        """刷新自定义软件列表"""
         for item in self.custom_tree.get_children():
             self.custom_tree.delete(item)
         
@@ -1398,7 +1251,6 @@ class SmartAppStoreApp:
             ))
 
     def save_all_sources(self):
-        """保存所有权威源"""
         if save_authoritative_sources(AUTHORITATIVE_SOURCES):
             global SOFTWARE_CATALOG
             SOFTWARE_CATALOG = rebuild_catalog()
@@ -1410,7 +1262,6 @@ class SmartAppStoreApp:
             messagebox.showerror("错误", "保存失败!")
 
     def save_all_custom_software(self):
-        """保存所有自定义软件"""
         if save_custom_software_list(CUSTOM_SOFTWARE):
             global SOFTWARE_CATALOG
             SOFTWARE_CATALOG = rebuild_catalog()
@@ -1422,21 +1273,18 @@ class SmartAppStoreApp:
             messagebox.showerror("错误", "保存失败!")
 
     def show_source_context_menu(self, event):
-        """显示源右键菜单"""
         item = self.sources_tree.identify_row(event.y)
         if item:
             self.sources_tree.selection_set(item)
             self.source_menu.post(event.x_root, event.y_root)
 
     def show_custom_context_menu(self, event):
-        """显示自定义软件右键菜单"""
         item = self.custom_tree.identify_row(event.y)
         if item:
             self.custom_tree.selection_set(item)
             self.custom_menu.post(event.x_root, event.y_root)
 
     def show_add_source_dialog(self):
-        """显示添加权威源对话框"""
         dialog = tk.Toplevel(self.root)
         dialog.title("添加权威源")
         dialog.geometry("500x450")
@@ -1509,7 +1357,6 @@ class SmartAppStoreApp:
         ttk.Button(form_frame, text="保存", command=save_source).grid(row=8, column=0, columnspan=2, pady=10)
 
     def edit_selected_source(self):
-        """编辑选中的源"""
         selection = self.sources_tree.selection()
         if not selection:
             return
@@ -1579,7 +1426,6 @@ class SmartAppStoreApp:
         self.edit_selected_source()
 
     def delete_selected_source(self):
-        """删除选中的源"""
         selection = self.sources_tree.selection()
         if not selection:
             return
@@ -1595,7 +1441,6 @@ class SmartAppStoreApp:
                 self.log(f"已删除源: {source_id}")
 
     def toggle_selected_source(self):
-        """切换选中源的启用/禁用状态"""
         selection = self.sources_tree.selection()
         if not selection:
             return
@@ -1612,7 +1457,6 @@ class SmartAppStoreApp:
         self.log(f"已切换源 {source_id} 状态: {'启用' if source['active'] else '禁用'}")
 
     def show_add_custom_software_dialog(self):
-        """显示添加自定义软件对话框"""
         dialog = tk.Toplevel(self.root)
         dialog.title("添加自定义软件")
         dialog.geometry("500x400")
@@ -1669,14 +1513,12 @@ class SmartAppStoreApp:
         ttk.Button(form_frame, text="保存", command=save_software).grid(row=5, column=0, columnspan=2, pady=10)
 
     def edit_selected_custom_software(self):
-        """编辑选中的自定义软件"""
         selection = self.custom_tree.selection()
         if not selection:
             return
         item = selection[0]
         software_id = self.custom_tree.item(item)['values'][0]
         
-        # 查找软件
         for i, software in enumerate(CUSTOM_SOFTWARE):
             if software.get("id") == software_id:
                 break
@@ -1727,7 +1569,6 @@ class SmartAppStoreApp:
         self.edit_selected_custom_software()
 
     def delete_selected_custom_software(self):
-        """删除选中的自定义软件"""
         selection = self.custom_tree.selection()
         if not selection:
             return
@@ -1745,7 +1586,6 @@ class SmartAppStoreApp:
                     break
 
     def create_app_list_tab(self, app_frame):
-        # MS Store 风格顶栏
         top_bar = ctk.CTkFrame(app_frame, fg_color='#0078D4', height=56, corner_radius=0)
         top_bar.pack(fill='x')
         top_bar.pack_propagate(False)
@@ -1780,7 +1620,6 @@ class SmartAppStoreApp:
         )
         self.winget_upgrade_all_top_btn.pack(side='right', padx=4)
         
-        # 分类栏
         cat_bar = ctk.CTkFrame(app_frame, fg_color='white', height=44, corner_radius=0)
         cat_bar.pack(fill='x')
         cat_bar.pack_propagate(False)
@@ -1798,17 +1637,15 @@ class SmartAppStoreApp:
             command=self._winget_upgrade_all
         )
         self.winget_upgrade_all_btn.pack(side='left', padx=5)
-        self.winget_upgrade_all_btn.pack_forget()  # 默认隐藏
+        self.winget_upgrade_all_btn.pack_forget()
         
         ctk.CTkLabel(cat_bar, text=f"共 {len(self.software_list)} 款软件", text_color='#666',
                      font=('Segoe UI', 11)).pack(side='right', padx=15)
         
-        # 内容容器 - 使用CTkScrollableFrame
         self.scroll_frame = ctk.CTkScrollableFrame(app_frame, fg_color='#f0f2f5',
                                                    corner_radius=0, scrollbar_button_color='#ccc')
         self.scroll_frame.pack(fill='both', expand=True, padx=0, pady=0)
         
-        # 分页控制栏
         page_bar = ctk.CTkFrame(app_frame, fg_color='white', height=44, corner_radius=0)
         page_bar.pack(fill='x')
         page_bar.pack_propagate(False)
@@ -2019,7 +1856,6 @@ class SmartAppStoreApp:
         ctk.CTkLabel(center, text="应用设置", font=('Segoe UI', 18, 'bold'),
                      text_color='#0078D4').pack(anchor='w', pady=(0, 20))
 
-        # 设置卡片
         card1 = ctk.CTkFrame(center, fg_color='white', corner_radius=8, border_width=1, border_color='#e8e8e8')
         card1.pack(fill='x', pady=8)
 
@@ -2065,14 +1901,12 @@ class SmartAppStoreApp:
         self.log(f"自动更新已{'开启' if enabled else '关闭'}")
 
     def auto_update_if_enabled(self):
-        """启动时如果开启了自动更新，则在后台检查所有已匹配软件的更新"""
         if not self.auto_update_var.get():
             return
         self.log("自动更新已开启，开始检查已安装软件的更新...")
         threading.Thread(target=self._do_auto_update, daemon=True).start()
 
     def _do_auto_update(self):
-        """后台执行自动更新逻辑"""
         catalog_map = {}
         for s in SOFTWARE_CATALOG:
             catalog_map[s['name'].lower()] = s
@@ -2087,7 +1921,6 @@ class SmartAppStoreApp:
             installed_ver = info.get('version', '')
             if not installed_ver:
                 continue
-            # 检测最新版本
             version_info = VersionDetector.detect_from_software(s['id'])
             if not version_info:
                 continue
@@ -2095,7 +1928,6 @@ class SmartAppStoreApp:
             download_url = version_info.get('download_url', '')
             if not latest_ver or not download_url:
                 continue
-            # 比较版本，仅 installed < catalog 时才更新
             cmp = compare_versions(installed_ver, latest_ver)
             if cmp >= 0:
                 continue
@@ -2148,14 +1980,9 @@ SHMMPS应用商店 v3.0
         log_scroll.pack(side='right', fill='y')
 
     def _parse_ansi_colors(self, text):
-        """
-        解析 ANSI 颜色代码（SGR 序列），返回 (plain_text, segments)。
-        segments: [(text, color_tag), ...] 用于带颜色渲染
-        支持的颜色：黑、红、绿、黄、蓝、紫、青、白 及其亮色版本
-        """
+        """解析 ANSI SGR 颜色，返回纯文本和带颜色标签的分段。"""
         import re
         
-        # ANSI SGR 颜色映射表（前景色 30-37，90-97；背景色 40-47，100-107）
         fg_colors = {
             '30': '#000000', '31': '#E53935', '32': '#43A047', '33': '#FDD835',
             '34': '#1E88E5', '35': '#8E24AA', '36': '#00ACC1', '37': '#F5F5F5',
@@ -2169,7 +1996,6 @@ SHMMPS应用商店 v3.0
             '104': '#448AFF', '105': '#E040FB', '106': '#18FFFF', '107': '#FFFFFF',
         }
         
-        # 匹配 SGR 序列：\x1B[ 参数 m
         pattern = re.compile(r'\x1B\[([0-9;]*)m')
         
         segments = []
@@ -2179,10 +2005,8 @@ SHMMPS应用商店 v3.0
         last_pos = 0
         
         for match in pattern.finditer(text):
-            # 添加之前的纯文本
             plain_part = text[last_pos:match.start()]
             if plain_part:
-                # 为这段文本生成 tag（基于颜色和加粗状态）
                 tag_parts = []
                 if current_fg:
                     tag_parts.append(f'fg_{current_fg}')
@@ -2192,13 +2016,11 @@ SHMMPS应用商店 v3.0
                     tag_parts.append('bold')
                 tag = '_'.join(tag_parts) if tag_parts else None
                 
-                # 确保 tag 在 Text 组件中定义
                 if tag and not self.log_text.tag_names(tag):
                     self._configure_color_tag(tag, current_fg, current_bg, current_bold)
                 
                 segments.append((plain_part, tag))
             
-            # 解析 SGR 参数
             params = match.group(1)
             if not params:  # \x1B[m 重置
                 current_fg = None
@@ -2215,9 +2037,9 @@ SHMMPS应用商店 v3.0
                         current_bold = True
                     elif p == '22':  # 取消加粗
                         current_bold = False
-                    elif p in fg_colors:  # 前景色
+                    elif p in fg_colors:
                         current_fg = fg_colors[p]
-                    elif p in bg_colors:  # 背景色
+                    elif p in bg_colors:
                         current_bg = bg_colors[p]
                     elif p == '39':  # 默认前景色
                         current_fg = None
@@ -2226,7 +2048,6 @@ SHMMPS应用商店 v3.0
             
             last_pos = match.end()
         
-        # 添加最后一段纯文本
         final_part = text[last_pos:]
         if final_part:
             tag_parts = []
@@ -2241,12 +2062,10 @@ SHMMPS应用商店 v3.0
                 self._configure_color_tag(tag, current_fg, current_bg, current_bold)
             segments.append((final_part, tag))
         
-        # 返回 (纯文本, 带颜色的分段)
         plain_text = pattern.sub('', text)
         return plain_text, segments
 
     def _configure_color_tag(self, tag, fg, bg, bold):
-        """在 Text 组件中配置一个颜色 tag"""
         config = {}
         if fg:
             config['foreground'] = fg
@@ -2258,41 +2077,30 @@ SHMMPS应用商店 v3.0
             self.log_text.tag_configure(tag, **config)
 
     def _log_ui(self, message, replace_last=False):
-        """
-        实际执行 UI 更新的内部方法（只能在主线程调用）。
-        replace_last=True 时，删除最后一行并替换为当前消息（用于 winget 进度条更新）
-        自动解析 ANSI 颜色代码，以对应颜色显示
-        """
+        """仅由主线程更新日志，支持 ANSI 颜色和替换进度行。"""
         try:
             self.log_text.configure(state='normal')
             timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
             timestamp_line = f"[{timestamp}] "
 
-            # 解析 ANSI 颜色代码
             plain_message, segments = self._parse_ansi_colors(message)
 
             if replace_last:
-                # 删除最后一行：从最后一行开头到文档末尾（包含末尾的换行）
-                # Tk Text 组件末尾自动包含一个换行符，end-1l 定位到最后一行开头
+                # Tk Text 末尾自带换行，end-1l 指向最后内容行
                 last_line_start = self.log_text.index("end-1l linestart")
-                # 检查是否真的有内容可以删除（非空文档）
                 if last_line_start != "1.0" or self.log_text.get("1.0", "end-1c"):
                     self.log_text.delete(last_line_start, "end")
                 else:
                     self.log_text.delete("1.0", "end")
 
-                # 如果删除后文档非空，需要加一个换行来分隔
                 if self.log_text.get("1.0", "end-1c").strip():
                     self.log_text.insert("end", "\n")
             else:
-                # 普通模式：在末尾追加新行
                 if self.log_text.get("1.0", "end-1c").strip():
                     self.log_text.insert("end", "\n")
 
-            # 插入时间戳和消息内容
             self.log_text.insert("end", timestamp_line)
 
-            # 插入带颜色的消息内容
             if segments:
                 for segment_text, tag in segments:
                     if tag:
@@ -2305,22 +2113,15 @@ SHMMPS应用商店 v3.0
             self.log_text.see("end")
             self.log_text.configure(state='disabled')
         except Exception as e:
-            # 静默处理日志写入失败，避免 winget 线程因 UI 问题崩溃
+            # 日志 UI 异常不得导致 winget 工作线程退出
             pass
 
     def log(self, message, replace_last=False):
-        """
-        线程安全的日志写入方法。
-        自动检测是否在主线程：
-          - 主线程：直接调用 _log_ui 更新
-          - 非主线程（如 winget 线程）：通过 root.after() 调度到主线程
-        replace_last=True 时，替换最后一行（用于 winget 进度条更新）
-        """
+        """后台线程经 root.after 转入主线程，避免跨线程操作 Text。"""
         import threading
         if threading.current_thread() is threading.main_thread():
             self._log_ui(message, replace_last)
         else:
-            # 从非主线程调用：通过 after() 调度到主线程
             self.root.after(0, lambda msg=message, rl=replace_last: self._log_ui(msg, rl))
 
     def cleanup_completed_tasks(self):
@@ -2345,11 +2146,9 @@ SHMMPS应用商店 v3.0
         if self.checking_updates:
             return
         
-        # 仅检测当前页显示的软件
         search_text = self.search_var.get().lower()
         category = self.category_var.get()
         
-        # 构建已安装名称集合
         installed_names = {n.lower() for n in self.installed_apps}
         def _is_installed(sw):
             if sw.get('installed'):
@@ -2395,7 +2194,6 @@ SHMMPS应用商店 v3.0
         
         def check_one(software):
             nonlocal success_count, fail_count, done_count
-            # 跳过 Winget 软件包（本身已有版本信息）
             if software.get('category') == '由Winget提供的软件':
                 with results_lock:
                     done_count += 1
@@ -2452,7 +2250,6 @@ SHMMPS应用商店 v3.0
     def on_category_change(self, *args):
         self.current_page = 1
         self.refresh_software_list()
-        # 显示/隐藏 Winget 升级全部按钮
         if hasattr(self, 'winget_upgrade_all_btn'):
             if self.category_var.get() == '由Winget提供的软件':
                 self.winget_upgrade_all_btn.pack(side='left', padx=5)
@@ -2479,7 +2276,6 @@ SHMMPS应用商店 v3.0
             if page < 1:
                 page = 1
             
-            # 计算已安装名称集合
             installed_names = {n.lower() for n in self.installed_apps}
             def _is_installed(sw):
                 if sw.get('installed'):
@@ -2515,7 +2311,6 @@ SHMMPS应用商店 v3.0
         search_text = self.search_var.get().lower()
         category = self.category_var.get()
         
-        # 构建已安装名称集合用于快速查找
         installed_names = set()
         for name in self.installed_apps:
             installed_names.add(name.lower())
@@ -2621,7 +2416,6 @@ SHMMPS应用商店 v3.0
         btn_frame = ctk.CTkFrame(card, fg_color='transparent')
         btn_frame.pack(pady=(0, 10))
         
-        # Winget 包特殊处理
         if is_winget:
             ctk.CTkButton(btn_frame, text="安装/升级", fg_color='#8BC34A',
                           text_color='white', font=('Segoe UI', 10, 'bold'),
@@ -2664,7 +2458,6 @@ SHMMPS应用商店 v3.0
             b.pack(side='left', padx=3)
     
     def detect_single_version(self, software):
-        # Winget 软件包已有版本信息，无需检测
         if software.get('category') == '由Winget提供的软件':
             return
         original_status = self.status_label.cget('text')
@@ -2842,7 +2635,6 @@ SHMMPS应用商店 v3.0
             del self.download_tasks[task.task_id]
         self.update_download_task_list()
 
-    # ─── Winget 方法 ──────────────────────────────────────────────
 
     def _winget_install(self, winget_id, name):
         self.log(f"[Winget] 开始安装/升级: {name}")
@@ -2968,7 +2760,6 @@ SHMMPS应用商店 v3.0
         threading.Thread(target=scan, daemon=True).start()
 
     def _rebuild_software_list_with_winget(self):
-        # 移除旧的 winget 条目，重新注入新的
         self.software_list = [s for s in self.software_list if s.get('category') != '由Winget提供的软件']
         for wp in self.winget_packages:
             is_installed = wp['id'] in self.winget_installed_ids
